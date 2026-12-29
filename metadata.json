@@ -1,0 +1,5 @@
+{
+  "name": "Bibliosaurus",
+  "description": "A digital library for kids with a dinosaur reading buddy, classic books, reading streaks, and interactive rewards.",
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
