@@ -53,3 +53,34 @@ export function deduplicate<T>(key: string, load: () => Promise<T>): Promise<T> 
   pending.set(key, promise);
   return promise;
 }
+
+export function listCachedResources<T>(keyPrefix: string): T[] {
+  const out: T[] = [];
+  const seenKeys = new Set<string>();
+  for (const [k, entry] of memory.entries()) {
+    if (k.startsWith(keyPrefix)) {
+      seenKeys.add(k);
+      out.push(entry.value as T);
+    }
+  }
+  if (typeof window === "undefined") return out;
+  try {
+    const fullPrefix = PREFIX + keyPrefix;
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const storageKey = window.localStorage.key(i);
+      if (!storageKey || !storageKey.startsWith(fullPrefix)) continue;
+      const logicalKey = storageKey.slice(PREFIX.length);
+      if (seenKeys.has(logicalKey)) continue;
+      const raw = window.localStorage.getItem(storageKey);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Entry<T>;
+      if (parsed && Number.isFinite(parsed.at) && "value" in parsed) {
+        seenKeys.add(logicalKey);
+        out.push(parsed.value);
+      }
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return out;
+}

@@ -158,7 +158,7 @@ function getGeminiClient(): { client: GoogleGenAI | null; apiKey: string } {
   if (!cachedClient || cachedKey !== apiKey) {
     cachedClient = new GoogleGenAI({
       apiKey,
-      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      httpOptions: { headers: { "User-Agent": "Bibliosaurus/1.0" } },
     });
     cachedKey = apiKey;
   }
@@ -583,7 +583,7 @@ function classifyUpstreamError(err: unknown): { status: number; body: LexChatRes
         ok: false,
         kind: "auth",
         message:
-          "Lex couldn’t authenticate with the AI service. Please check your GEMINI_API_KEY in Settings > Secrets.",
+          "Lex couldn’t authenticate with the AI service. Please verify the GEMINI_API_KEY environment variable on the server.",
       },
     };
   }
@@ -642,7 +642,7 @@ export async function generateLexChatReply(
         ok: false,
         kind: "config",
         message:
-          "Lex chat isn’t configured yet. Add GEMINI_API_KEY in Settings > Secrets to turn on AI replies.",
+          "Lex chat isn’t configured yet. Set the GEMINI_API_KEY environment variable on the server to turn on AI replies.",
       },
     };
   }

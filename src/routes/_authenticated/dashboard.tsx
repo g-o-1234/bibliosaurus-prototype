@@ -125,9 +125,18 @@ function Dashboard() {
     (n: number) => rpc<{ energy_gained: number }>("convert_eggs", { p_eggs: n }),
     { success: (x) => toast.success(`+${x.energy_gained} Fossil Energy ⚡`) },
   );
-  const feedDino = useAction((n: number) => rpc("feed_dinosaur", { p_energy: n }), {
-    success: () => toast.success("Fed your dinosaur! +5 Growth XP"),
-  });
+  const feedDino = useAction(
+    async (n: number) => {
+      await rpc("feed_dinosaur", { p_energy: n });
+      return n;
+    },
+    {
+      success: (spent) =>
+        toast("Fed your dinosaur!", {
+          description: `-${spent} Fossil Energy spent · +${spent * (rules?.map?.["dino_xp_per_energy"] ?? 1)} Growth XP`,
+        }),
+    },
+  );
 
   const rulesMap = useMemo(() => rules?.map ?? {}, [rules]);
 

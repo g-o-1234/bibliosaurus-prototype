@@ -48,6 +48,8 @@ import fs from "node:fs";
 import { isSupportedBilingualTarget } from "./lib/bilingual";
 import { translatePassageBatch } from "./lib/bilingual.server";
 import { loadBookText } from "./lib/book-text-loader";
+import { DEMO_MODE } from "./lib/demo-mode";
+import { getSupabaseServerConfigStatus } from "./lib/family-auth.server";
 import { WORD_LANGUAGES } from "./lib/lex";
 import { handleLexChatRequest } from "./lib/lex-chat.server";
 import { lookupPublicWord } from "./lib/lex.server";
@@ -57,6 +59,34 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
       const url = new URL(request.url);
+
+      if (
+        url.pathname === "/api/health" &&
+        (request.method === "GET" || request.method === "HEAD")
+      ) {
+        const supabaseStatus = getSupabaseServerConfigStatus();
+        const body =
+          request.method === "HEAD"
+            ? null
+            : JSON.stringify({
+                ok: true,
+                status: "ok",
+                timestamp: new Date().toISOString(),
+                uptimeSeconds: Math.round(process.uptime()),
+                mode: DEMO_MODE ? "demo" : "supabase",
+                services: {
+                  geminiConfigured: Boolean(process.env["GEMINI_API_KEY"]?.trim()),
+                  supabaseServerConfigured: supabaseStatus.configured,
+                },
+              });
+        return new Response(body, {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+          },
+        });
+      }
 
       if (url.pathname === "/api/catalog") {
         try {
@@ -243,21 +273,25 @@ export default {
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);
     } catch (error) {
-      try {
-        const stack = error instanceof Error ? error.stack : "";
-        fs.appendFileSync(
-          "/tmp/server-error.log",
-          `[${new Date().toISOString()}] Server fetch error: ${String(error)}\nStack: ${stack}\n\n`,
-        );
-      } catch {
-        // ignore filesystem logging errors
+      if (process.env["NODE_ENV"] !== "production") {
+        try {
+          const stack = error instanceof Error ? error.stack : "";
+          fs.appendFileSync(
+            "/tmp/server-error.log",
+            `[${new Date().toISOString()}] Server fetch error: ${String(error)}\nStack: ${stack}\n\n`,
+          );
+        } catch {
+          // ignore filesystem logging errors
+        }
       }
       console.error(error);
       const isJson =
         request.headers.get("accept")?.includes("application/json") ||
         new URL(request.url).pathname.startsWith("/_server");
       if (isJson) {
-        return new Response(JSON.stringify({ error: String(error) }), {
+        const message =
+          process.env["NODE_ENV"] === "production" ? "Internal server error" : String(error);
+        return new Response(JSON.stringify({ error: message }), {
           status: 500,
           headers: { "content-type": "application/json" },
         });

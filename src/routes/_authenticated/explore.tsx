@@ -1,11 +1,19 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Info, Search, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BookCard, BookGridSkeleton } from "@/components/BookCard";
 import { EmptyState, PageHeader } from "@/components/brand";
+import { RecentSearchesDropdown } from "@/components/RecentSearchesDropdown";
 import { RecommendationsSection } from "@/components/RecommendationsSection";
+import { ACCOUNT_CHANGE_EVENT } from "@/lib/account-switcher";
+import {
+  clearRecentSearches,
+  getRecentSearches,
+  removeRecentSearch,
+  saveRecentSearch,
+} from "@/lib/recent-searches";
 import {
   authorsOf,
   buildBrowseUrl,
@@ -23,6 +31,7 @@ import {
 } from "@/lib/gutendex";
 import { useProfile } from "@/hooks/use-data";
 import { AGE_RANGES, isValidAgeRange, type AgeRange } from "@/lib/reading-level";
+import { saveActiveExploreFilters } from "@/lib/related-books";
 
 type S = {
   q?: string | undefined;
@@ -59,7 +68,43 @@ function Explore() {
   const topic = search.topic ?? "";
   const age = search.age ?? "";
   const [q, setQ] = useState(search.q ?? "");
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const listboxId = "explore-recent-searches";
   useEffect(() => setQ(search.q ?? ""), [search.q]);
+  useEffect(() => {
+    const syncRecent = () => {
+      setRecentSearches(getRecentSearches());
+    };
+    const onAccountChange = () => {
+      syncRecent();
+      setActiveIndex(-1);
+      setDropdownOpen(false);
+    };
+    syncRecent();
+    window.addEventListener(ACCOUNT_CHANGE_EVENT, onAccountChange);
+    window.addEventListener("storage", syncRecent);
+    return () => {
+      window.removeEventListener(ACCOUNT_CHANGE_EVENT, onAccountChange);
+      window.removeEventListener("storage", syncRecent);
+    };
+  }, []);
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+        setActiveIndex(-1);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => document.removeEventListener("pointerdown", onPointerDown);
+  }, [dropdownOpen]);
+  useEffect(() => {
+    saveActiveExploreFilters({ age, lang });
+  }, [age, lang]);
   // Debounce typing: search only after a pause, not on every keystroke.
   useEffect(() => {
     const next = q.trim() || undefined;
@@ -106,9 +151,74 @@ function Explore() {
     return () => clearTimeout(t);
   }, [loading, startUrl]);
 
+  const showRecentDropdown = dropdownOpen && q.trim().length === 0 && recentSearches.length > 0;
+
+  function recordCompletedSearch(raw: string) {
+    if (!raw.trim()) return;
+    setRecentSearches(saveRecentSearch(raw));
+  }
+
+  function handleSelectRecent(term: string) {
+    setQ(term);
+    recordCompletedSearch(term);
+    setDropdownOpen(false);
+    setActiveIndex(-1);
+    navigate({ search: (s) => ({ ...s, q: term }) });
+  }
+
+  function handleRemoveRecent(term: string) {
+    const next = removeRecentSearch(term);
+    setRecentSearches(next);
+    setActiveIndex((prev) => (prev >= next.length ? next.length - 1 : prev));
+    if (next.length === 0) {
+      setDropdownOpen(false);
+    }
+  }
+
+  function handleClearRecent() {
+    setRecentSearches(clearRecentSearches());
+    setActiveIndex(-1);
+    setDropdownOpen(false);
+  }
+
+  function handleSearchKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (!showRecentDropdown) {
+      if (e.key === "ArrowDown" && q.trim().length === 0 && recentSearches.length > 0) {
+        e.preventDefault();
+        setDropdownOpen(true);
+        setActiveIndex(0);
+      }
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % recentSearches.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((prev) => (prev <= 0 ? recentSearches.length - 1 : prev - 1));
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setDropdownOpen(false);
+      setActiveIndex(-1);
+    } else if (e.key === "Enter" && activeIndex >= 0) {
+      const selected = recentSearches[activeIndex];
+      if (selected) {
+        e.preventDefault();
+        handleSelectRecent(selected);
+      }
+    }
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault();
-    navigate({ search: (s) => ({ ...s, q: q.trim() || undefined }) });
+    const cleaned = q.trim();
+    if (cleaned) {
+      recordCompletedSearch(cleaned);
+    }
+    setDropdownOpen(false);
+    setActiveIndex(-1);
+    navigate({ search: (s) => ({ ...s, q: cleaned || undefined }) });
   }
 
   return (
@@ -119,19 +229,56 @@ function Explore() {
       />
 
       <form onSubmit={submit} className="flex flex-col gap-3 sm:flex-row">
-        <label className="relative flex-1">
-          <span className="sr-only">Search by title, author, or keyword</span>
-          <Search
-            className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground"
-            aria-hidden
-          />
-          <input
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            placeholder="Search titles, authors, keywords…"
-            className="w-full rounded-full border-2 border-input bg-card py-3 pl-12 pr-4 text-base outline-none focus:border-primary"
-          />
-        </label>
+        <div ref={searchContainerRef} className="relative flex-1">
+          <label className="relative block">
+            <span className="sr-only">Search by title, author, or keyword</span>
+            <Search
+              className="absolute left-4 top-1/2 h-5 w-5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden
+            />
+            <input
+              value={q}
+              role="combobox"
+              aria-expanded={showRecentDropdown}
+              aria-controls={listboxId}
+              aria-autocomplete="list"
+              aria-activedescendant={
+                showRecentDropdown && activeIndex >= 0
+                  ? `${listboxId}-option-${activeIndex}`
+                  : undefined
+              }
+              autoComplete="off"
+              onFocus={() => {
+                setDropdownOpen(true);
+                setActiveIndex(-1);
+              }}
+              onClick={() => {
+                setDropdownOpen(true);
+              }}
+              onKeyDown={handleSearchKeyDown}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setActiveIndex(-1);
+                if (e.target.value.trim().length === 0) {
+                  setDropdownOpen(true);
+                }
+              }}
+              placeholder="Search titles, authors, keywords…"
+              className="w-full rounded-full border-2 border-input bg-card py-3 pl-12 pr-4 text-base outline-none focus:border-primary"
+            />
+          </label>
+          {showRecentDropdown && (
+            <RecentSearchesDropdown
+              id={listboxId}
+              searches={recentSearches}
+              activeIndex={activeIndex}
+              onActiveIndexChange={setActiveIndex}
+              onSelect={handleSelectRecent}
+              onRemove={handleRemoveRecent}
+              onClearAll={handleClearRecent}
+            />
+          )}
+        </div>
         <select
           aria-label="Language"
           value={lang}
@@ -360,7 +507,16 @@ function Explore() {
           />
         ) : (
           <>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6">
+            <div
+              className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6"
+              onClickCapture={(e) => {
+                if (!search.q?.trim()) return;
+                const target = e.target as HTMLElement | null;
+                if (target?.closest("a[href]")) {
+                  recordCompletedSearch(search.q);
+                }
+              }}
+            >
               {groups.map(({ primary: b, others }) => (
                 <div key={b.id} className="flex flex-col">
                   <BookCard

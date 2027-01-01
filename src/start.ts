@@ -10,14 +10,16 @@ const errorMiddleware = createMiddleware().server(async ({ next, request }) => {
   try {
     return await next();
   } catch (error) {
-    try {
-      const stack = error instanceof Error ? error.stack : "";
-      fs.appendFileSync(
-        "/tmp/start-error.log",
-        `[${new Date().toISOString()}] Error: ${String(error)}\nStack: ${stack}\n\n`,
-      );
-    } catch {
-      // ignore filesystem logging errors
+    if (process.env["NODE_ENV"] !== "production") {
+      try {
+        const stack = error instanceof Error ? error.stack : "";
+        fs.appendFileSync(
+          "/tmp/start-error.log",
+          `[${new Date().toISOString()}] Error: ${String(error)}\nStack: ${stack}\n\n`,
+        );
+      } catch {
+        // ignore filesystem logging errors
+      }
     }
     // Never intercept server functions or JSON API calls with HTML error pages
     const isServerFnOrJson =

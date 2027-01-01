@@ -43,6 +43,7 @@ import { clearCachedBookText, loadClientBookText } from "@/lib/book-text-client"
 import { paginate } from "@/lib/paginate";
 import { authorsOf, coverOf, fetchBook, primaryGenre } from "@/lib/gutendex";
 import { celebrate, rpc, setShelf, useProfile, useRefreshMe, useRules } from "@/hooks/use-data";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useOfflineBooks, useOfflineSyncBootstrap, useOnlineStatus } from "@/hooks/use-offline";
 import {
   checkOfflineEligibility,
@@ -185,54 +186,117 @@ type PendingSelection = {
   quote: string;
   top: number;
   left: number;
+  language?: string | undefined;
+  isTranslation?: boolean | undefined;
+  sentenceIndex?: number | undefined;
 };
+
+function findSelectableParaEl(node: Node | null): HTMLElement | null {
+  if (!node) return null;
+  const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
+  return el?.closest<HTMLElement>("[data-para-idx]") ?? null;
+}
+
+function getBlockScope(el: HTMLElement) {
+  const paraIdx = Number(el.dataset.paraIdx);
+  const segOffset = Number(el.dataset.segOffset ?? "0");
+  const isTranslation = el.dataset.isTranslation === "true";
+  const lang = el.dataset.lang || undefined;
+  const rawSentIdx = el.dataset.sentIdx;
+  const sentenceIndex =
+    rawSentIdx !== undefined && rawSentIdx !== "" && Number.isInteger(Number(rawSentIdx))
+      ? Number(rawSentIdx)
+      : undefined;
+  return {
+    paraIdx,
+    segOffset: Number.isFinite(segOffset) && segOffset > 0 ? segOffset : 0,
+    isTranslation,
+    lang,
+    sentenceIndex,
+  };
+}
 
 function captureArticleSelection(articleEl: HTMLElement | null): PendingSelection | null {
   if (!articleEl || typeof window === "undefined") return null;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-  const range = sel.getRangeAt(0);
-  if (!articleEl.contains(range.startContainer) || !articleEl.contains(range.endContainer)) {
+  const rawRange = sel.getRangeAt(0);
+  if (!articleEl.contains(rawRange.startContainer) || !articleEl.contains(rawRange.endContainer)) {
     return null;
   }
 
-  const findParaEl = (node: Node): HTMLElement | null => {
-    const el = node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node.parentElement;
-    return el?.closest("[data-para-idx]") ?? null;
-  };
-
-  const startEl = findParaEl(range.startContainer);
-  const endEl = findParaEl(range.endContainer);
+  let startEl = findSelectableParaEl(rawRange.startContainer);
+  let endEl = findSelectableParaEl(rawRange.endContainer);
   if (!startEl || !endEl) return null;
 
-  const rawStartPara = Number(startEl.dataset.paraIdx);
-  const rawEndPara = Number(endEl.dataset.paraIdx);
-  if (!Number.isInteger(rawStartPara) || !Number.isInteger(rawEndPara)) return null;
+  let range = rawRange;
+  let startScope = getBlockScope(startEl);
+  let endScope = getBlockScope(endEl);
 
+  if (!Number.isInteger(startScope.paraIdx) || !Number.isInteger(endScope.paraIdx)) return null;
+
+  // Prevent a drag that crosses between original and translated blocks (or different
+  // languages/translated sentences) from corrupting character offsets or mixing text.
+  const sameScope =
+    startScope.isTranslation === endScope.isTranslation &&
+    startScope.lang === endScope.lang &&
+    (!startScope.isTranslation || startScope.sentenceIndex === endScope.sentenceIndex);
+
+  if (!sameScope) {
+    const anchorEl = findSelectableParaEl(sel.anchorNode);
+    const keepEl = anchorEl && articleEl.contains(anchorEl) ? anchorEl : startEl;
+    const clamped = document.createRange();
+    if (keepEl === startEl) {
+      clamped.setStart(rawRange.startContainer, rawRange.startOffset);
+      clamped.setEnd(keepEl, keepEl.childNodes.length);
+    } else if (keepEl === endEl) {
+      clamped.setStart(keepEl, 0);
+      clamped.setEnd(rawRange.endContainer, rawRange.endOffset);
+    } else {
+      clamped.selectNodeContents(keepEl);
+    }
+    range = clamped;
+    startEl = keepEl;
+    endEl = keepEl;
+    startScope = getBlockScope(keepEl);
+    endScope = startScope;
+  }
+
+  // For sentence-level original text, each sentence has its own [data-para-idx] with
+  // data-seg-offset; if the selection spans across two original sentences in the same
+  // paragraph, both offsets map into the same paragraph coordinate space cleanly.
   const preStart = document.createRange();
   preStart.selectNodeContents(startEl);
   preStart.setEnd(range.startContainer, range.startOffset);
-  const rawStartOffset = preStart.toString().length;
+  const rawStartOffset = startScope.segOffset + preStart.toString().length;
 
   const preEnd = document.createRange();
   preEnd.selectNodeContents(endEl);
   preEnd.setEnd(range.endContainer, range.endOffset);
-  const rawEndOffset = preEnd.toString().length;
+  const rawEndOffset = endScope.segOffset + preEnd.toString().length;
 
   const reversed =
-    rawStartPara > rawEndPara || (rawStartPara === rawEndPara && rawStartOffset > rawEndOffset);
+    startScope.paraIdx > endScope.paraIdx ||
+    (startScope.paraIdx === endScope.paraIdx && rawStartOffset > rawEndOffset);
 
-  const startParagraph = reversed ? rawEndPara : rawStartPara;
+  const startParagraph = reversed ? endScope.paraIdx : startScope.paraIdx;
   const startOffset = reversed ? rawEndOffset : rawStartOffset;
-  const endParagraph = reversed ? rawStartPara : rawEndPara;
+  const endParagraph = reversed ? startScope.paraIdx : endScope.paraIdx;
   const endOffset = reversed ? rawStartOffset : rawEndOffset;
 
-  const quote = sel.toString().replace(/\s+/g, " ").trim();
+  const quote = range.toString().replace(/\s+/gu, " ").trim();
   if (!quote) return null;
 
   const rect = range.getBoundingClientRect();
-  const top = rect.top > 76 ? rect.top - 52 : Math.min(window.innerHeight - 64, rect.bottom + 10);
-  const left = Math.max(16, Math.min(window.innerWidth - 320, rect.left + rect.width / 2 - 150));
+  const toolbarWidth = Math.min(window.innerWidth - 24, 340);
+  const top =
+    rect.top > 84
+      ? Math.max(12, rect.top - 56)
+      : Math.min(window.innerHeight - 96, Math.max(12, rect.bottom + 12));
+  const left = Math.max(
+    12,
+    Math.min(window.innerWidth - toolbarWidth - 12, rect.left + rect.width / 2 - toolbarWidth / 2),
+  );
 
   return {
     startParagraph,
@@ -242,12 +306,16 @@ function captureArticleSelection(articleEl: HTMLElement | null): PendingSelectio
     quote: quote.slice(0, 600),
     top,
     left,
+    language: startScope.lang,
+    isTranslation: startScope.isTranslation,
+    sentenceIndex: startScope.sentenceIndex,
   };
 }
 
 function Reader() {
   const bookId = Number(Route.useParams().id);
   const search = Route.useSearch();
+  const back = useBackNavigation();
   const meta = useQuery({
     queryKey: ["gutendex-book", bookId],
     queryFn: () => fetchBook(bookId),
@@ -320,6 +388,14 @@ function Reader() {
       window.removeEventListener("storage", onStorage);
     };
   }, []);
+
+  // Keep toast notifications aligned with the active reader theme only while reading.
+  useEffect(() => {
+    document.body.dataset.activeReaderTheme = theme;
+    return () => {
+      delete document.body.dataset.activeReaderTheme;
+    };
+  }, [theme]);
 
   const isChineseBook = useMemo(() => {
     if (meta.data?.languages?.some((l) => l.toLowerCase().startsWith("zh"))) return true;
@@ -627,17 +703,34 @@ function Reader() {
     return () => clearTimeout(timer);
   }, [scrollToAnnotationId, page, reducedMotion]);
 
-  // Clear pending selection when changing page or pressing Escape
+  // Clear pending selection when changing page, language, layout, or script
   useEffect(() => {
     setPendingSelection(null);
-  }, [page]);
+  }, [
+    page,
+    bilingualOpen,
+    bilingualLayout,
+    bilingualTargetLang,
+    bilingualHideTranslations,
+    zhScript,
+  ]);
 
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const onSelectionChange = () => {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
+        if (timer) clearTimeout(timer);
         setPendingSelection(null);
+        return;
       }
+      if (a11yOpen || notesOpen || infoOpen || quizOpen || lexCompanionOpen) return;
+      if (timer) clearTimeout(timer);
+      // Debounce so touch selection-handle drags settle cleanly on iOS/Android.
+      timer = setTimeout(() => {
+        const next = captureArticleSelection(articleRef.current);
+        if (next) setPendingSelection(next);
+      }, 180);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -651,10 +744,11 @@ function Reader() {
     document.addEventListener("selectionchange", onSelectionChange);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      if (timer) clearTimeout(timer);
       document.removeEventListener("selectionchange", onSelectionChange);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [a11yOpen, notesOpen, infoOpen, quizOpen, lexCompanionOpen]);
 
   // Keyboard page navigation (only when no modal, form field, or slider has focus)
   useEffect(() => {
@@ -719,7 +813,11 @@ function Reader() {
     refresh();
   }
 
-  async function openWordHelper(rawWord: string, paragraphPlain: string) {
+  async function openWordHelper(
+    rawWord: string,
+    paragraphPlain: string,
+    sourceLangOverride?: string,
+  ) {
     const cleaned = rawWord.replace(/^[’'-]+|[’'-]+$/g, "");
     if (!cleaned) return;
     const isHan = /\p{Script=Han}/u.test(cleaned);
@@ -729,7 +827,11 @@ function Reader() {
     setLexLoading(true);
     setLexResult(null);
 
-    const bookLang = isHan ? "zh-CN" : mapBookLangToLex(meta.data?.languages);
+    const bookLang = sourceLangOverride
+      ? normalizeTranslateLang(sourceLangOverride)
+      : isHan
+        ? "zh-CN"
+        : mapBookLangToLex(meta.data?.languages);
     const isEnglish = !isHan && /^[a-z'’-]+$/i.test(cleaned) && bookLang === "en";
     const mode = isEnglish ? "define" : "translate";
     const from = isEnglish ? "en" : bookLang;
@@ -1222,13 +1324,19 @@ function Reader() {
 
   if (text.isPending || meta.isPending)
     return (
-      <div className="min-h-screen bg-background">
+      <div
+        data-reader-theme={theme}
+        className={cn("min-h-screen bg-reader-bg text-reader-fg", `reader-${theme}`)}
+      >
         <Spinner label="Lex is fetching your book…" />
       </div>
     );
   if (text.data && !text.data.ok)
     return (
-      <div className="p-6">
+      <div
+        data-reader-theme={theme}
+        className={cn("min-h-screen bg-reader-bg p-6 text-reader-fg", `reader-${theme}`)}
+      >
         <EmptyState
           title="Can't open this book"
           body={text.data.error}
@@ -1244,15 +1352,27 @@ function Reader() {
               >
                 Try again
               </Button>
-              <Link to="/explore" className="font-bold text-primary hover:underline">
-                Back to library
-              </Link>
+              <button
+                type="button"
+                onClick={back.goBack}
+                className="cursor-pointer font-bold text-primary hover:underline"
+              >
+                Back to {back.label}
+              </button>
             </div>
           }
         />
       </div>
     );
-  if (!paged || page === null) return <Spinner />;
+  if (!paged || page === null)
+    return (
+      <div
+        data-reader-theme={theme}
+        className={cn("min-h-screen bg-reader-bg text-reader-fg", `reader-${theme}`)}
+      >
+        <Spinner />
+      </div>
+    );
   const total = paged.pages.length;
   const last = page >= total - 1;
   const minSec = rules?.map["session_min_seconds"] ?? 120;
@@ -1276,6 +1396,7 @@ function Reader() {
 
   function createHighlightFromSelection(color: HighlightColor, openEditorAfter: boolean) {
     if (!pendingSelection || page === null) return;
+    const effectiveLang = pendingSelection.language ?? bilingualSourceLang;
     const { created, bookAnnotations } = createBookAnnotation({
       bookId,
       bookTitle: meta.data ? normalizeTitle(meta.data.title).fullTitle : undefined,
@@ -1288,6 +1409,11 @@ function Reader() {
       chapterTitle: activeChapter?.chapterTitle,
       color,
       note: "",
+      language: effectiveLang,
+      isTranslation: Boolean(pendingSelection.isTranslation),
+      ...(pendingSelection.sentenceIndex !== undefined
+        ? { sentenceIndex: pendingSelection.sentenceIndex }
+        : {}),
     });
     setAnnotations(bookAnnotations);
     window.getSelection()?.removeAllRanges();
@@ -1445,12 +1571,15 @@ function Reader() {
         Skip to book text
       </a>
       <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border/40 bg-reader-bg/95 px-3 py-2 backdrop-blur">
-        <Link
-          to="/shelf"
-          className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 font-bold hover:opacity-70"
+        <button
+          type="button"
+          onClick={back.goBack}
+          title={`Back to ${back.label}`}
+          aria-label={`Back to ${back.label}`}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 font-bold hover:opacity-70"
         >
-          <ArrowLeft className="h-4 w-4" /> Exit
-        </Link>
+          <ArrowLeft className="h-4 w-4" aria-hidden /> Back
+        </button>
         <span className="line-clamp-1 flex-1 font-display font-semibold">
           {meta.data ? normalizeTitle(meta.data.title).fullTitle : ""}
         </span>
@@ -1485,7 +1614,7 @@ function Reader() {
         {paged.sections.length > 0 && (
           <select
             aria-label="Jump to section"
-            className="max-w-40 rounded-full bg-transparent px-2 py-1 text-sm"
+            className="max-w-44 rounded-full border border-current/25 bg-transparent px-2.5 py-1 text-sm text-reader-fg hover:bg-foreground/10"
             value=""
             onChange={(e) => setPage(Number(e.target.value))}
           >
@@ -1642,7 +1771,12 @@ function Reader() {
         <div
           role="status"
           aria-live="polite"
-          className="border-b border-amber-300 bg-amber-100 px-4 py-1.5 text-center text-xs font-semibold text-amber-950"
+          className={cn(
+            "border-b px-4 py-1.5 text-center text-xs font-semibold",
+            theme === "dark"
+              ? "border-amber-400/50 bg-[oklch(0.28_0.07_72)] text-[oklch(0.93_0.06_90)]"
+              : "border-amber-300 bg-amber-100 text-amber-950",
+          )}
         >
           <WifiOff className="mr-1.5 inline h-3.5 w-3.5" aria-hidden />
           You&apos;re offline — your reading position, highlights, and notes are saved locally and
@@ -1968,7 +2102,7 @@ function Reader() {
         aria-label="Book text"
         ref={articleRef}
         onMouseUp={() => setTimeout(handleCaptureSelection, 10)}
-        onTouchEnd={() => setTimeout(handleCaptureSelection, 80)}
+        onTouchEnd={() => setTimeout(handleCaptureSelection, 120)}
         onKeyUp={handleCaptureSelection}
         data-reader-font={readerFont}
         data-reader-theme={theme}
@@ -1993,7 +2127,19 @@ function Reader() {
         {paged.pages[page]?.map((p, i) => {
           const convert = (s: string) => convertChineseText(s, zhScript);
           const paraText = convert(plainText(p));
-          const paraHighlights = getParagraphHighlights(annotations, page, i, paraText, convert);
+          const originalTarget = {
+            language: bilingualSourceLang,
+            isTranslation: false,
+            isOriginalBookText: true,
+          };
+          const paraHighlights = getParagraphHighlights(
+            annotations,
+            page,
+            i,
+            paraText,
+            convert,
+            originalTarget,
+          );
           const speechRange =
             activeSpeechSentence && activeSpeechSentence.paragraphIndex === i
               ? { start: activeSpeechSentence.start, end: activeSpeechSentence.end }
@@ -2006,6 +2152,8 @@ function Reader() {
             em: boolean,
             highlight: BookAnnotation | undefined,
             runIdx: number,
+            wordContextText: string,
+            wordLangOverride?: string,
           ) => {
             if (heading) {
               return em ? <em key={runIdx}>{textSlice}</em> : <span key={runIdx}>{textSlice}</span>;
@@ -2030,7 +2178,7 @@ function Reader() {
                       openAnnotationEditor(highlight);
                       return;
                     }
-                    openWordHelper(wordToken, paraText);
+                    openWordHelper(wordToken, wordContextText, wordLangOverride);
                   }}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -2038,7 +2186,7 @@ function Reader() {
                       if (highlight) {
                         openAnnotationEditor(highlight);
                       } else {
-                        openWordHelper(wordToken, paraText);
+                        openWordHelper(wordToken, wordContextText, wordLangOverride);
                       }
                     }
                   }}
@@ -2055,9 +2203,21 @@ function Reader() {
             return em ? <em key={runIdx}>{parts}</em> : <span key={runIdx}>{parts}</span>;
           };
 
-          const renderRunsList = (targetRuns: AnnotatedRun[], keyPrefix = "") =>
+          const renderRunsList = (
+            targetRuns: AnnotatedRun[],
+            keyPrefix = "",
+            wordContextText = paraText,
+            wordLangOverride?: string,
+          ) =>
             targetRuns.map((run, runIdx) => {
-              const inner = renderRunContent(run.text, run.em, run.highlight, runIdx);
+              const inner = renderRunContent(
+                run.text,
+                run.em,
+                run.highlight,
+                runIdx,
+                wordContextText,
+                wordLangOverride,
+              );
               if (run.highlight) {
                 const hl = run.highlight;
                 return (
@@ -2073,7 +2233,8 @@ function Reader() {
                     className={cn(
                       "cursor-pointer select-text px-0.5 transition-colors",
                       getHighlightStyle(hl.color, theme),
-                      activeAnnotation?.id === hl.id && "ring-2 ring-primary ring-offset-1",
+                      activeAnnotation?.id === hl.id &&
+                        "ring-2 ring-primary ring-offset-1 ring-offset-reader-bg",
                       run.isSpeaking &&
                         "underline decoration-primary decoration-2 underline-offset-4 ring-1 ring-primary",
                     )}
@@ -2096,7 +2257,7 @@ function Reader() {
                     className={cn(
                       "rounded-[3px] px-0.5 underline decoration-2 underline-offset-4 transition-colors",
                       theme === "dark"
-                        ? "bg-amber-400/25 text-amber-50 decoration-amber-300"
+                        ? "bg-amber-400/20 text-amber-50 decoration-amber-300"
                         : "bg-primary/20 decoration-primary",
                     )}
                   >
@@ -2110,6 +2271,17 @@ function Reader() {
           // Bilingual Side-by-Side Layout
           if (bilingualOpen && bilingualLayout === "side-by-side" && !bilingualHideTranslations) {
             const translatedPara = currentPageTranslations?.[i];
+            const hasTranslatedPara =
+              typeof translatedPara === "string" && translatedPara.length > 0;
+            const translatedHighlights = hasTranslatedPara
+              ? getParagraphHighlights(annotations, page, i, translatedPara, (s) => s, {
+                  language: bilingualTargetLang,
+                  isTranslation: true,
+                })
+              : [];
+            const translatedRuns = hasTranslatedPara
+              ? buildAnnotatedRuns([{ text: translatedPara, em: false }], translatedHighlights)
+              : [];
             return (
               <div
                 key={i}
@@ -2118,6 +2290,8 @@ function Reader() {
                 {heading ? (
                   <h2
                     data-para-idx={i}
+                    data-lang={bilingualSourceLang}
+                    data-is-translation="false"
                     className={cn(
                       "mt-[0.25em] text-[1.25em] font-bold",
                       readerFont === "default" && "font-display",
@@ -2126,16 +2300,23 @@ function Reader() {
                     {renderRunsList(runs)}
                   </h2>
                 ) : (
-                  <p data-para-idx={i}>{renderRunsList(runs)}</p>
+                  <p data-para-idx={i} data-lang={bilingualSourceLang} data-is-translation="false">
+                    {renderRunsList(runs)}
+                  </p>
                 )}
                 <div
                   aria-label="Translated paragraph"
+                  data-para-idx={hasTranslatedPara ? i : undefined}
+                  data-lang={hasTranslatedPara ? bilingualTargetLang : undefined}
+                  data-is-translation={hasTranslatedPara ? "true" : undefined}
                   className={cn(
                     "border-l-2 border-primary/25 pl-4 text-reader-fg/90",
                     heading && "mt-[0.25em] text-[1.15em] font-semibold",
                   )}
                 >
-                  {translatedPara ?? (
+                  {hasTranslatedPara ? (
+                    renderRunsList(translatedRuns, `tr-${i}-`, translatedPara, bilingualTargetLang)
+                  ) : (
                     <span className="text-[0.85em] italic text-reader-muted">
                       {bilingualLoading ? "Translating…" : ""}
                     </span>
@@ -2152,7 +2333,6 @@ function Reader() {
               return (
                 <div
                   key={i}
-                  data-para-idx={i}
                   className={cn(
                     "mb-[1.1em]",
                     heading && "mt-[0.5em] text-[1.2em] font-bold",
@@ -2162,14 +2342,47 @@ function Reader() {
                   {paraSentences.map((sent) => {
                     const sentRuns = sliceAnnotatedRunsForRange(runs, sent.start, sent.end);
                     const translatedSent = currentPageTranslations?.[sent.sentenceIndex];
+                    const hasTranslatedSent =
+                      typeof translatedSent === "string" && translatedSent.length > 0;
+                    const translatedSentHighlights = hasTranslatedSent
+                      ? getParagraphHighlights(annotations, page, i, translatedSent, (s) => s, {
+                          language: bilingualTargetLang,
+                          isTranslation: true,
+                          sentenceIndex: sent.sentenceIndex,
+                        })
+                      : [];
+                    const translatedSentRuns = hasTranslatedSent
+                      ? buildAnnotatedRuns(
+                          [{ text: translatedSent, em: false }],
+                          translatedSentHighlights,
+                        )
+                      : [];
                     return (
                       <div key={sent.sentenceIndex} className="mb-2.5 last:mb-0">
-                        <div>{renderRunsList(sentRuns, `s${sent.sentenceIndex}-`)}</div>
+                        <div
+                          data-para-idx={i}
+                          data-seg-offset={sent.start}
+                          data-lang={bilingualSourceLang}
+                          data-is-translation="false"
+                        >
+                          {renderRunsList(sentRuns, `s${sent.sentenceIndex}-`)}
+                        </div>
                         <div
                           aria-label="Translated sentence"
+                          data-para-idx={hasTranslatedSent ? i : undefined}
+                          data-sent-idx={hasTranslatedSent ? sent.sentenceIndex : undefined}
+                          data-lang={hasTranslatedSent ? bilingualTargetLang : undefined}
+                          data-is-translation={hasTranslatedSent ? "true" : undefined}
                           className="mt-0.5 border-l-2 border-primary/35 pl-3 text-[0.86em] font-normal leading-relaxed text-reader-muted"
                         >
-                          {translatedSent ?? (
+                          {hasTranslatedSent ? (
+                            renderRunsList(
+                              translatedSentRuns,
+                              `trs${sent.sentenceIndex}-`,
+                              translatedSent,
+                              bilingualTargetLang,
+                            )
+                          ) : (
                             <span className="italic">{bilingualLoading ? "Translating…" : ""}</span>
                           )}
                         </div>
@@ -2187,6 +2400,8 @@ function Reader() {
             <h2
               key={i}
               data-para-idx={i}
+              data-lang={bilingualSourceLang}
+              data-is-translation="false"
               className={cn(
                 "mb-[1em] mt-[0.5em] text-center text-[1.25em] font-bold",
                 readerFont === "default" && "font-display",
@@ -2195,7 +2410,13 @@ function Reader() {
               {renderedRuns}
             </h2>
           ) : (
-            <p key={i} data-para-idx={i} className="mb-[1em]">
+            <p
+              key={i}
+              data-para-idx={i}
+              data-lang={bilingualSourceLang}
+              data-is-translation="false"
+              className="mb-[1em]"
+            >
               {renderedRuns}
             </p>
           );
@@ -2208,7 +2429,7 @@ function Reader() {
           role="toolbar"
           aria-label="Passage highlight options"
           style={{ top: pendingSelection.top, left: pendingSelection.left }}
-          className="fixed z-40 flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-card-foreground shadow-xl"
+          className="fixed z-40 flex max-w-[calc(100vw-24px)] flex-wrap items-center gap-1.5 rounded-2xl border border-border bg-card px-3 py-1.5 text-card-foreground shadow-xl sm:rounded-full"
         >
           <span className="pr-1 text-xs font-semibold text-muted-foreground">Highlight:</span>
           {HIGHLIGHT_COLOR_OPTIONS.map((c) => (
@@ -2238,9 +2459,12 @@ function Reader() {
               type="button"
               onClick={() => {
                 const word = pendingSelection.quote;
+                const langOverride = pendingSelection.isTranslation
+                  ? pendingSelection.language
+                  : undefined;
                 window.getSelection()?.removeAllRanges();
                 setPendingSelection(null);
-                void openWordHelper(word, word);
+                void openWordHelper(word, word, langOverride);
               }}
               className="shrink-0 whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold text-primary hover:bg-secondary"
             >
@@ -2262,13 +2486,16 @@ function Reader() {
               <p className="text-xs text-muted-foreground">
                 Page {activeAnnotation.page + 1}
                 {activeAnnotation.chapterTitle ? ` · ${activeAnnotation.chapterTitle}` : ""}
+                {activeAnnotation.isTranslation && activeAnnotation.language
+                  ? ` · ${getBilingualLanguageLabel(activeAnnotation.language)}`
+                  : ""}
               </p>
             </div>
             <button
               type="button"
               aria-label="Close annotation editor"
               onClick={() => setActiveAnnotation(null)}
-              className="rounded-full p-1 text-muted-foreground hover:bg-muted"
+              className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               <X className="h-4 w-4" aria-hidden />
             </button>
@@ -2292,7 +2519,7 @@ function Reader() {
                   className={cn(
                     "flex h-6 w-6 items-center justify-center rounded-full border-2 transition",
                     c.swatchClass,
-                    selected && "ring-2 ring-primary ring-offset-1",
+                    selected && "ring-2 ring-primary ring-offset-1 ring-offset-card",
                   )}
                 >
                   {selected && <Check className="h-3.5 w-3.5 text-stone-900" aria-hidden />}
@@ -2308,7 +2535,7 @@ function Reader() {
               value={noteDraft}
               onChange={(e) => setNoteDraft(e.target.value)}
               placeholder="Write a thought, question, or summary about this passage…"
-              className="mt-1 w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-2 focus:outline-ring"
+              className="mt-1 w-full rounded-xl border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-2 focus:outline-ring"
             />
           </label>
 
@@ -2330,8 +2557,11 @@ function Reader() {
                     variant="outline"
                     onClick={() => {
                       const word = activeAnnotation.quote.trim();
+                      const langOverride = activeAnnotation.isTranslation
+                        ? activeAnnotation.language
+                        : undefined;
                       setActiveAnnotation(null);
-                      void openWordHelper(word, word);
+                      void openWordHelper(word, word, langOverride);
                     }}
                     className="rounded-full text-xs"
                   >
@@ -2375,7 +2605,7 @@ function Reader() {
                 type="button"
                 aria-label="Close highlights drawer"
                 onClick={() => setNotesOpen(false)}
-                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted"
+                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" aria-hidden />
               </button>
@@ -2388,7 +2618,7 @@ function Reader() {
                   onChange={(e) => setNotesSearch(e.target.value)}
                   placeholder="Search highlights or notes…"
                   aria-label="Search highlights or notes"
-                  className="w-full rounded-full border border-input bg-background px-3 py-1.5 text-sm text-foreground"
+                  className="w-full rounded-full border border-input bg-background px-3 py-1.5 text-sm text-foreground placeholder:text-muted-foreground"
                 />
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -2472,6 +2702,12 @@ function Reader() {
                               <span className="line-clamp-1 max-w-44">{ann.chapterTitle}</span>
                             </>
                           )}
+                          {ann.isTranslation && ann.language && (
+                            <>
+                              <span aria-hidden>·</span>
+                              <span>{getBilingualLanguageLabel(ann.language)}</span>
+                            </>
+                          )}
                         </span>
                       </div>
 
@@ -2489,6 +2725,14 @@ function Reader() {
                         <button
                           type="button"
                           onClick={() => {
+                            if (ann.isTranslation && ann.language) {
+                              setBilingualOpen(true);
+                              setBilingualHideTranslations(false);
+                              setBilingualTargetLang(normalizeTranslateLang(ann.language));
+                              if (ann.sentenceIndex !== undefined) {
+                                setBilingualLayout("sentence-level");
+                              }
+                            }
                             setScrollToAnnotationId(ann.id);
                             setPage(ann.page);
                             setNotesOpen(false);
@@ -2503,6 +2747,14 @@ function Reader() {
                         <button
                           type="button"
                           onClick={() => {
+                            if (ann.isTranslation && ann.language) {
+                              setBilingualOpen(true);
+                              setBilingualHideTranslations(false);
+                              setBilingualTargetLang(normalizeTranslateLang(ann.language));
+                              if (ann.sentenceIndex !== undefined) {
+                                setBilingualLayout("sentence-level");
+                              }
+                            }
                             setPage(ann.page);
                             setScrollToAnnotationId(ann.id);
                             openAnnotationEditor(ann);
@@ -2551,7 +2803,7 @@ function Reader() {
                 type="button"
                 aria-label="Close book information"
                 onClick={() => setInfoOpen(false)}
-                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted"
+                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" aria-hidden />
               </button>
@@ -2627,7 +2879,7 @@ function Reader() {
                 type="button"
                 aria-label="Close Lex word helper"
                 onClick={() => setSelectedWord(null)}
-                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted"
+                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-4 w-4" aria-hidden />
               </button>
@@ -2714,7 +2966,7 @@ function Reader() {
                 type="button"
                 aria-label="Close quiz"
                 onClick={() => setQuizOpen(false)}
-                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted"
+                className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-5 w-5" aria-hidden />
               </button>

@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   BookMarked,
   FolderPlus,
@@ -51,7 +51,18 @@ import { useOfflineBooks } from "@/hooks/use-offline";
 import { formatByteSize } from "@/lib/offline-books";
 import { cn } from "@/lib/utils";
 
+type ShelfSearch = {
+  tab?: string | undefined;
+};
+
+function validateShelfSearch(s: Record<string, unknown>): ShelfSearch {
+  return {
+    tab: typeof s["tab"] === "string" && s["tab"].trim() ? s["tab"] : undefined,
+  };
+}
+
 export const Route = createFileRoute("/_authenticated/shelf")({
+  validateSearch: validateShelfSearch,
   head: () => ({
     meta: [
       { title: "My Library — Bibliosaurus" },
@@ -171,7 +182,15 @@ function Shelf() {
   const { offlineBooks, totalBytes, storageEstimate, removeOffline, pendingSyncCount } =
     useOfflineBooks();
 
-  const [activeTab, setActiveTab] = useState<string>("all");
+  const search = Route.useSearch();
+  const navigate = useNavigate({ from: "/shelf" });
+  const activeTab = search.tab ?? "all";
+  const setActiveTab = (next: string) => {
+    void navigate({
+      search: (s) => ({ ...s, tab: next === "all" ? undefined : next }),
+      replace: true,
+    });
+  };
   const [showNewForm, setShowNewForm] = useState(false);
   const [newColName, setNewColName] = useState("");
   const [newColDesc, setNewColDesc] = useState("");

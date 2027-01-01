@@ -388,6 +388,23 @@ export async function getOfflineBook(bookId: number): Promise<OfflineBookRecord 
   return fallback && fallback.text ? fallback : null;
 }
 
+/** Returns GBook metadata for all books currently saved for offline reading. */
+export async function getAllOfflineBooks(): Promise<GBook[]> {
+  if (typeof window === "undefined") return [];
+  const index = getOfflineBookIndex();
+  if (index.length === 0) return [];
+  const loaded = await Promise.all(
+    index.map((entry) => getOfflineBook(entry.id).catch(() => null)),
+  );
+  const out: GBook[] = [];
+  for (const rec of loaded) {
+    if (rec?.book?.id && rec.book.title) {
+      out.push(rec.book);
+    }
+  }
+  return out;
+}
+
 export async function removeOfflineBook(bookId: number): Promise<OfflineBookSummary[]> {
   if (hasIndexedDb()) {
     try {

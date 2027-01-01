@@ -94,6 +94,34 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+function SidebarLexBadge({
+  size = "lg",
+  interactive = false,
+}: {
+  size?: "sm" | "md" | "lg";
+  interactive?: boolean;
+}) {
+  const sizeClass =
+    size === "lg"
+      ? "h-14 w-14 p-1.5"
+      : size === "md"
+        ? "h-11 w-11 p-1"
+        : "h-9 w-9 p-1 sm:h-10 sm:w-10";
+
+  return (
+    <span
+      className={cn(
+        "relative inline-flex shrink-0 items-center justify-center rounded-full border-2 border-[var(--lex-badge-border)] bg-[var(--lex-badge-bg)] shadow-[0_4px_12px_-3px_rgba(12,32,18,0.34)] ring-1 ring-white/45 dark:ring-white/25",
+        sizeClass,
+        interactive &&
+          "transition-all duration-200 ease-out group-hover:scale-105 group-hover:shadow-[0_6px_16px_-3px_rgba(12,32,18,0.44)]",
+      )}
+    >
+      <Lex className="h-full w-full drop-shadow-[0_1px_2px_rgba(18,44,26,0.18)]" bob={false} />
+    </span>
+  );
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const { data: profile } = useProfile();
@@ -138,8 +166,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-background">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 flex-col bg-sidebar p-4 lg:flex">
-        <Link to="/dashboard" className="mb-6 flex items-center gap-2 px-2 text-sidebar-foreground">
-          <Lex className="h-12 w-12" bob={false} />
+        <Link
+          to="/dashboard"
+          className="group mb-6 flex items-center gap-3 px-1 text-sidebar-foreground"
+        >
+          <SidebarLexBadge size="lg" interactive />
           <Logo className="text-sidebar-foreground" />
         </Link>
         <NavLinks />
@@ -179,8 +210,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Mobile top bar */}
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-background/90 px-4 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur lg:hidden">
-        <Link to="/dashboard" className="flex items-center gap-1">
-          <Lex className="h-9 w-9" bob={false} />
+        <Link to="/dashboard" className="group flex items-center gap-2">
+          <SidebarLexBadge size="sm" interactive />
           <Logo className="text-lg" />
         </Link>
         <div className="flex items-center gap-2">
@@ -217,8 +248,11 @@ export function AppShell({ children }: { children: ReactNode }) {
             onClick={() => setOpen(false)}
           />
           <div className="absolute inset-y-0 right-0 flex w-72 flex-col bg-sidebar p-4 animate-in slide-in-from-right">
-            <div className="mb-4 flex items-center justify-between">
-              <Logo className="text-sidebar-foreground" />
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <SidebarLexBadge size="md" />
+                <Logo className="text-sidebar-foreground" />
+              </div>
               <button
                 aria-label="Close menu"
                 onClick={() => setOpen(false)}

@@ -34,7 +34,7 @@ const THEME_OPTIONS: Array<{
     id: "dark",
     label: "Dark",
     description: "Deep forest background for low-light reading",
-    swatchClass: "bg-[oklch(0.22_0.02_150)] text-[oklch(0.92_0.02_90)] border-emerald-900",
+    swatchClass: "bg-[oklch(0.2_0.022_150)] text-[oklch(0.93_0.016_90)] border-emerald-500/60",
     icon: Moon,
   },
 ];
@@ -140,7 +140,7 @@ export function ReadingAccessibilityControls({
                 className={cn(
                   settings.highlightCurrentSentence &&
                     (settings.theme === "dark"
-                      ? "rounded-[3px] bg-amber-400/25 px-0.5 text-amber-50 underline decoration-amber-300 decoration-2 underline-offset-4"
+                      ? "rounded-[3px] bg-amber-400/20 px-0.5 text-amber-50 underline decoration-amber-300 decoration-2 underline-offset-4"
                       : "rounded-[3px] bg-primary/20 px-0.5 underline decoration-primary decoration-2 underline-offset-4"),
                 )}
               >
@@ -175,7 +175,9 @@ export function ReadingAccessibilityControls({
                 className={cn(
                   "flex flex-col items-center gap-1 rounded-2xl border-2 px-3 py-2.5 text-xs font-bold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                   opt.swatchClass,
-                  selected ? "ring-2 ring-primary ring-offset-2" : "opacity-85 hover:opacity-100",
+                  selected
+                    ? "ring-2 ring-primary ring-offset-2 ring-offset-card"
+                    : "opacity-85 hover:opacity-100",
                 )}
               >
                 <Icon className="h-4 w-4" aria-hidden />
@@ -418,7 +420,7 @@ export function ReadingAccessibilityControls({
             }}
             className={cn(
               "relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              settings.reducedMotion ? "bg-primary" : "bg-muted-foreground/35",
+              settings.reducedMotion ? "bg-primary" : "bg-muted-foreground/45",
             )}
           >
             <span
@@ -459,7 +461,7 @@ export function ReadingAccessibilityControls({
             }}
             className={cn(
               "relative mt-0.5 inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-              settings.highlightCurrentSentence ? "bg-primary" : "bg-muted-foreground/35",
+              settings.highlightCurrentSentence ? "bg-primary" : "bg-muted-foreground/45",
             )}
           >
             <span
@@ -587,7 +589,7 @@ export function ReadingAccessibilityPanel({
             type="button"
             aria-label="Close reading accessibility settings"
             onClick={onClose}
-            className="rounded-full p-1.5 text-muted-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="rounded-full p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             <X className="h-5 w-5" aria-hidden />
           </button>

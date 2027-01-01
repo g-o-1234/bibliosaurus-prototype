@@ -18,10 +18,12 @@ import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { Cover } from "@/components/BookCard";
 import { BookInfoContent } from "@/components/BookInfoContent";
+import { RelatedBooksSection } from "@/components/RelatedBooksSection";
 import { loadClientBookText } from "@/lib/book-text-client";
 import { normalizeTitle } from "@/lib/book-display";
 import { classifyBookReadingLevel } from "@/lib/reading-level";
 import { checkOfflineEligibility, formatByteSize } from "@/lib/offline-books";
+import { useBackNavigation } from "@/hooks/use-back-navigation";
 import { useOfflineBooks, useOnlineStatus } from "@/hooks/use-offline";
 import {
   addBookToCollection,
@@ -67,6 +69,7 @@ export const Route = createFileRoute("/_authenticated/book/$id")({
 function BookDetail() {
   const { id } = Route.useParams();
   const bookId = Number(id);
+  const back = useBackNavigation();
   const q = useQuery({
     queryKey: ["gutendex-book", bookId],
     queryFn: () => fetchBook(bookId),
@@ -103,9 +106,13 @@ function BookDetail() {
         title="Book not found"
         body={q.error.message}
         action={
-          <Link to="/explore" className="font-bold text-primary">
-            Back to library
-          </Link>
+          <button
+            type="button"
+            onClick={back.goBack}
+            className="cursor-pointer font-bold text-primary hover:underline"
+          >
+            Back to {back.label}
+          </button>
         }
       />
     );
@@ -209,9 +216,14 @@ function BookDetail() {
 
   return (
     <div>
-      <Link to="/explore" className="mb-4 inline-flex items-center gap-1 font-bold text-primary">
-        <ArrowLeft className="h-4 w-4" /> Library
-      </Link>
+      <button
+        type="button"
+        onClick={back.goBack}
+        aria-label={`Back to ${back.label}`}
+        className="mb-4 inline-flex cursor-pointer items-center gap-1 font-bold text-primary hover:underline"
+      >
+        <ArrowLeft className="h-4 w-4" aria-hidden /> {back.label}
+      </button>
       <div className="grid gap-8 md:grid-cols-[260px_1fr]">
         <div className="mx-auto w-48 md:w-full">
           <Cover src={ref.cover} title={b.title} authors={ref.authors} subjects={b.subjects} />
@@ -524,6 +536,8 @@ function BookDetail() {
           </Card>
         </div>
       </div>
+
+      <RelatedBooksSection book={b} />
     </div>
   );
 }

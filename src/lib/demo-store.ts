@@ -405,7 +405,11 @@ export function runDemoAction(name: string, args: Record<string, unknown>) {
   const rule = (key: string) =>
     Number(state.reward_rules.find((r) => r["key"] === key)?.["value"] ?? 0);
   const record = (currency: string, amount: number, reason: string, ref: string = id()) => {
-    profile[currency] = Number(profile[currency]) + amount;
+    const nextBalance = Number(profile[currency]) + amount;
+    if ((currency === "energy" || currency === "eggs") && nextBalance < 0) {
+      throw new Error(currency === "energy" ? "Not enough Fossil Energy" : "Not enough Dino Eggs");
+    }
+    profile[currency] = nextBalance;
     if (currency === "eggs" && amount > 0)
       profile["total_eggs_earned"] = Number(profile["total_eggs_earned"]) + amount;
     state.reward_transactions.unshift({
@@ -477,11 +481,17 @@ export function runDemoAction(name: string, args: Record<string, unknown>) {
   } else if (name === "unlock_collectible") {
     const c = state.collectibles.find((c) => c["id"] === args["p_collectible_id"]);
     if (!c) throw new Error("Unknown collectible");
+    const cost = Number(c["cost_energy"]);
+    if (!Number.isFinite(cost) || cost < 0) throw new Error("Invalid Fossil Energy cost");
     if (state.dinosaur_inventory.some((i) => i["collectible_id"] === c["id"]))
       throw new Error("You already own this");
-    if (Number(profile["energy"]) < Number(c["cost_energy"]))
-      throw new Error("Not enough Fossil Energy");
-    record("energy", -Number(c["cost_energy"]), `Unlocked ${c["name"]}`);
+    const unlockRef = `unlock:${c["id"]}`;
+    if (state.reward_transactions.some((t) => t["ref"] === unlockRef))
+      throw new Error("You already own this");
+    if (cost > 0) {
+      if (Number(profile["energy"]) < cost) throw new Error("Not enough Fossil Energy");
+      record("energy", -cost, `Unlocked ${c["name"]}`, unlockRef);
+    }
     state.dinosaur_inventory.push({
       user_id: DEMO_USER_ID,
       collectible_id: c["id"],

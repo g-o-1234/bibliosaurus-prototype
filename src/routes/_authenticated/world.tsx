@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { BookOpen, Lock } from "lucide-react";
 import worldBg from "@/assets/world-bg.jpg";
 import { Bar, Card, DinoArt, EggBadge, EnergyBadge, PageHeader } from "@/components/brand";
@@ -9,6 +9,7 @@ import {
   PrehistoricMapGallery,
   PrehistoricWorldStrip,
 } from "@/components/PrehistoricMapExplorer";
+import { UnlockConfirmDialog, type UnlockDialogItem } from "@/components/UnlockConfirmDialog";
 import {
   rpc,
   useAction,
@@ -62,20 +63,69 @@ function World() {
   const { data: tx } = useTransactions(20);
   const [eggs, setEggs] = useState(1);
   const [feed, setFeed] = useState(5);
+  const [pendingUnlock, setPendingUnlock] = useState<UnlockDialogItem | null>(null);
+  const unlockInFlightRef = useRef(false);
   const r = rules?.map ?? {};
   const dino = dinos?.find((d) => d.id === p?.active_dinosaur_id);
   const st = stageInfo(dino?.xp ?? 0, r);
   const owned = new Set(inv?.map((i) => i.collectible_id));
+  const currentEnergy = Number(p?.energy ?? 0);
   const convert = useAction(
     (n: number) => rpc<{ energy_gained: number }>("convert_eggs", { p_eggs: n }),
     { success: (x) => toast.success(`+${x.energy_gained} Fossil Energy ⚡`) },
   );
-  const feedM = useAction((n: number) => rpc("feed_dinosaur", { p_energy: n }), {
-    success: () => toast.success("Nom nom! Your dino grew."),
-  });
-  const unlock = useAction((id: string) => rpc("unlock_collectible", { p_collectible_id: id }), {
-    success: () => toast.success("Unlocked! 🎉"),
-  });
+  const feedM = useAction(
+    async (n: number) => {
+      const res = await rpc("feed_dinosaur", { p_energy: n });
+      return { res, spent: n };
+    },
+    {
+      success: ({ spent }) =>
+        toast("Nom nom! Your dino grew.", {
+          description: `-${spent} Fossil Energy spent`,
+        }),
+    },
+  );
+  const unlock = useAction(
+    async (item: UnlockDialogItem) => {
+      const res = await rpc("unlock_collectible", { p_collectible_id: item.id });
+      return { res, item };
+    },
+    {
+      success: ({ item }) => {
+        if (item.costEnergy > 0) {
+          toast(`Unlocked ${item.name}!`, {
+            description: `-${item.costEnergy} Fossil Energy spent`,
+          });
+        } else {
+          toast.success(`Unlocked ${item.name}!`);
+        }
+      },
+    },
+  );
+
+  function requestUnlock(item: UnlockDialogItem) {
+    if (owned.has(item.id) || unlockInFlightRef.current || unlock.isPending) return;
+    if (item.costEnergy <= 0) {
+      void confirmUnlock(item);
+      return;
+    }
+    setPendingUnlock(item);
+  }
+
+  async function confirmUnlock(item: UnlockDialogItem) {
+    if (unlockInFlightRef.current || unlock.isPending) return;
+    unlockInFlightRef.current = true;
+    try {
+      await unlock.mutateAsync(item);
+      setPendingUnlock(null);
+    } catch {
+      // Error toast is handled by useAction; keep modal open/closed cleanly.
+      setPendingUnlock(null);
+    } finally {
+      unlockInFlightRef.current = false;
+    }
+  }
   const activate = useAction((id: string) => rpc("set_active_dinosaur", { p_dinosaur_id: id }));
   const skin = useAction((s: string | null) =>
     rpc("equip_skin", { p_dinosaur_id: dino?.id, p_skin_id: s }),
@@ -251,10 +301,20 @@ function World() {
               <div className="mt-2">
                 {!has ? (
                   <button
-                    onClick={() => unlock.mutate(c.id)}
-                    className="inline-flex items-center gap-1 rounded-full bg-energy px-3 py-1 text-sm font-bold text-energy-foreground"
+                    type="button"
+                    disabled={unlock.isPending}
+                    onClick={() =>
+                      requestUnlock({
+                        id: c.id,
+                        name: c.name,
+                        kind: c.kind,
+                        costEnergy: Number(c.cost_energy),
+                      })
+                    }
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-energy px-3 py-1 text-sm font-bold text-energy-foreground disabled:cursor-not-allowed disabled:opacity-60"
                   >
-                    <Lock className="h-3 w-3" /> {c.cost_energy} energy
+                    <Lock className="h-3 w-3" aria-hidden />{" "}
+                    {c.cost_energy > 0 ? `${c.cost_energy} energy` : "Free"}
                   </button>
                 ) : c.kind === "species" ? (
                   myDino?.id === dino?.id ? (
@@ -290,15 +350,29 @@ function World() {
       <Card>
         <h2 className="text-lg font-semibold">Reward history</h2>
         <ul className="mt-2 divide-y divide-border text-sm">
-          {tx?.map((t) => (
-            <li key={t.id} className="flex justify-between py-1.5">
-              <span>{t.reason}</span>
-              <span className={t.amount > 0 ? "font-bold text-primary" : "text-muted-foreground"}>
-                {t.amount > 0 ? "+" : ""}
-                {t.amount} {t.currency}
-              </span>
-            </li>
-          ))}
+          {tx?.map((t) => {
+            const currencyLabel =
+              t.currency === "energy"
+                ? "Fossil Energy"
+                : t.currency === "eggs"
+                  ? "Dino Eggs"
+                  : t.currency;
+            return (
+              <li key={t.id} className="flex justify-between gap-2 py-1.5">
+                <span>{t.reason}</span>
+                <span
+                  className={
+                    t.amount > 0
+                      ? "shrink-0 font-bold text-primary"
+                      : "shrink-0 font-bold text-amber-800 dark:text-amber-300"
+                  }
+                >
+                  {t.amount > 0 ? "+" : ""}
+                  {t.amount} {currencyLabel}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       </Card>
       <Card>
@@ -315,6 +389,21 @@ function World() {
           not proof of understanding.
         </p>
       </Card>
+      <UnlockConfirmDialog
+        item={pendingUnlock}
+        balance={currentEnergy}
+        pending={unlock.isPending}
+        onCancel={() => {
+          if (!unlock.isPending) setPendingUnlock(null);
+        }}
+        onConfirm={() => {
+          if (pendingUnlock) void confirmUnlock(pendingUnlock);
+        }}
+        onGoRead={() => {
+          setPendingUnlock(null);
+          void navigate({ to: "/explore" });
+        }}
+      />
     </div>
   );
 }

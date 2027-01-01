@@ -1,7 +1,7 @@
 import { DEMO_MODE } from "./demo-mode";
 import { demoBooks } from "./demo-books";
 import { normalizeTitle, verifiedCoverOf } from "./book-display";
-import { cachedResource, deduplicate, saveResource } from "./resource-cache";
+import { cachedResource, deduplicate, listCachedResources, saveResource } from "./resource-cache";
 
 import {
   canonicalWorkKey,
@@ -501,4 +501,21 @@ export function shortSubjects(subjects: string[], n = 3): string[] {
 
 export function languageLabel(code: string) {
   return LANGUAGES.find((l) => l.code === code)?.label ?? code.toUpperCase();
+}
+
+/** Collects already-cached Gutendex book metadata without issuing any network requests. */
+export function getCachedCatalogBooks(): GBook[] {
+  const entries = listCachedResources<GBook | GPage>("catalog:");
+  const byId = new Map<number, GBook>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    if ("results" in entry && Array.isArray(entry.results)) {
+      for (const b of entry.results) {
+        if (b?.id && b.title && !byId.has(b.id)) byId.set(b.id, b);
+      }
+    } else if ("id" in entry && typeof entry.id === "number" && "title" in entry && entry.title) {
+      if (!byId.has(entry.id)) byId.set(entry.id, entry);
+    }
+  }
+  return [...byId.values()];
 }
