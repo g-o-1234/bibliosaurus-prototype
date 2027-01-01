@@ -32,7 +32,7 @@ export const Route = createFileRoute("/")({
 function Landing() {
   return (
     <div className="min-h-screen bg-background">
-      <header className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4">
+      <header className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-5 py-4 pt-[max(1rem,env(safe-area-inset-top))]">
         <Logo className="text-2xl" />
         <div className="flex gap-2">
           <Link
@@ -143,7 +143,7 @@ function Landing() {
         </div>
       </section>
 
-      <footer className="border-t border-border py-6 text-center text-sm text-muted-foreground">
+      <footer className="border-t border-border px-5 py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-center text-sm text-muted-foreground">
         Books provided via Project Gutenberg and Gutendex. Bibliosaurus is not affiliated with
         Project Gutenberg.
       </footer>

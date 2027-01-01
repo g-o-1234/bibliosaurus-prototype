@@ -7,7 +7,7 @@ import {
   PrehistoricWorldStrip,
 } from "@/components/PrehistoricMapExplorer";
 import { _resetAccountSwitcherMemoryForTests } from "@/lib/account-switcher";
-import { getDemoState, resetDemoState, runDemoAction } from "@/lib/demo-store";
+import { clearDemoStateCache, getDemoState, resetDemoState, runDemoAction } from "@/lib/demo-store";
 import { getCreaturesForMap } from "@/lib/prehistoric-creatures";
 import { recordCreatureDiscovery } from "@/lib/prehistoric-exploration";
 import { getPrehistoricMapById, PREHISTORIC_MAPS } from "@/lib/prehistoric-maps";
@@ -121,7 +121,7 @@ describe("idempotent claim_map_reward integration with existing demo-store ledge
     resetDemoState();
   });
 
-  it("credits Fossil Energy and Dino Eggs once per item while preserving existing balances and dinosaurs", () => {
+  it("never awards Fossil Energy for creature discovery while preserving activity and badge rewards once per item", () => {
     const before = getDemoState();
     const startEnergy = Number(before.profiles[0]!["energy"]);
     const startEggs = Number(before.profiles[0]!["eggs"]);
@@ -132,15 +132,20 @@ describe("idempotent claim_map_reward integration with existing demo-store ledge
       p_ref_id: "stegosaurus",
       p_label: "Discovered Stegosaurus (Jurassic Period)",
     }) as { awarded: boolean; amount: number; currency: string };
-    expect(r1).toMatchObject({ awarded: true, currency: "energy", amount: 3 });
+    expect(r1).toMatchObject({ awarded: false, currency: "energy", amount: 0 });
+    expect(Number(getDemoState().profiles[0]!["energy"])).toBe(startEnergy);
+    expect(
+      getDemoState().reward_transactions.some((t) => t["ref"] === "map-discovery:stegosaurus"),
+    ).toBe(false);
 
-    // Duplicate claim is safely ignored
+    // Duplicate claim also awards nothing
     const rDup = runDemoAction("claim_map_reward", {
       p_kind: "creature",
       p_ref_id: "stegosaurus",
       p_label: "Discovered Stegosaurus (Jurassic Period)",
     }) as { awarded: boolean; amount: number };
     expect(rDup).toMatchObject({ awarded: false, amount: 0 });
+    expect(Number(getDemoState().profiles[0]!["energy"])).toBe(startEnergy);
 
     const rAct = runDemoAction("claim_map_reward", {
       p_kind: "activity",
@@ -157,7 +162,7 @@ describe("idempotent claim_map_reward integration with existing demo-store ledge
     expect(rBadge).toMatchObject({ awarded: true, currency: "eggs", amount: 10 });
 
     const after = getDemoState();
-    expect(Number(after.profiles[0]!["energy"])).toBe(startEnergy + 8);
+    expect(Number(after.profiles[0]!["energy"])).toBe(startEnergy + 5);
     expect(Number(after.profiles[0]!["eggs"])).toBe(startEggs + 10);
     expect(after.user_dinosaurs.length).toBe(startDinoCount);
 
@@ -168,6 +173,77 @@ describe("idempotent claim_map_reward integration with existing demo-store ledge
         p_label: "Fake",
       }),
     ).toThrow(/unknown prehistoric creature/i);
+  });
+
+  it("never increases Fossil Energy when clicking undiscovered, repeated, or rapid pins across multiple maps", () => {
+    const startEnergy = Number(getDemoState().profiles[0]!["energy"]);
+    const onDiscovered = vi.fn((creature: { id: string; name: string }) => {
+      runDemoAction("claim_map_reward", {
+        p_kind: "creature",
+        p_ref_id: creature.id,
+        p_label: `Discovered ${creature.name}`,
+      });
+    });
+
+    const triassic = getPrehistoricMapById("triassic");
+    const { unmount } = render(
+      <PrehistoricMapDetail
+        map={triassic}
+        dinoSpecies="sproutling"
+        dinoStage={2}
+        dinoScale={1}
+        onSelectMap={vi.fn()}
+        onOpenGallery={vi.fn()}
+        onReturnToValley={vi.fn()}
+        onCreatureDiscovered={onDiscovered}
+      />,
+    );
+
+    // Ensure removed "+3 energy per creature" text is not displayed
+    expect(screen.queryByText(/energy per creature/i)).not.toBeInTheDocument();
+
+    // Rapidly click Coelophysis pin 3 times on Triassic map
+    const coeloPin = screen.getByRole("button", { name: "Discover Coelophysis" });
+    fireEvent.click(coeloPin);
+    fireEvent.click(coeloPin);
+    fireEvent.click(coeloPin);
+    expect(onDiscovered).toHaveBeenCalledTimes(1);
+    expect(Number(getDemoState().profiles[0]!["energy"])).toBe(startEnergy);
+
+    // Click already-discovered Coelophysis again -> still 0 cost, 0 reward
+    fireEvent.click(coeloPin);
+    expect(onDiscovered).toHaveBeenCalledTimes(1);
+    expect(Number(getDemoState().profiles[0]!["energy"])).toBe(startEnergy);
+    unmount();
+
+    // Switch to a second map (Jurassic) and click Stegosaurus pin
+    const jurassic = getPrehistoricMapById("jurassic");
+    render(
+      <PrehistoricMapDetail
+        map={jurassic}
+        dinoSpecies="sproutling"
+        dinoStage={2}
+        dinoScale={1}
+        onSelectMap={vi.fn()}
+        onOpenGallery={vi.fn()}
+        onReturnToValley={vi.fn()}
+        onCreatureDiscovered={onDiscovered}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Discover Stegosaurus" }));
+    expect(onDiscovered).toHaveBeenCalledTimes(2);
+    expect(Number(getDemoState().profiles[0]!["energy"])).toBe(startEnergy);
+
+    // Simulate reload: verify persistence and no delayed discovery reward
+    clearDemoStateCache();
+    const reloaded = getDemoState();
+    expect(Number(reloaded.profiles[0]!["energy"])).toBe(startEnergy);
+    expect(
+      reloaded.reward_transactions.filter((t) =>
+        String(t["ref"] ?? "").startsWith("map-discovery:"),
+      ),
+    ).toHaveLength(0);
   });
 });
 

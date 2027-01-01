@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { Lex } from "@/components/brand";
+import { LexUsageReminderCard } from "@/components/LexUsageReminderCard";
 import { Button } from "@/components/ui/button";
 import {
   buildLexGreeting,
@@ -54,6 +55,19 @@ import {
   type LexStoredMessage,
 } from "@/lib/lex-memory";
 import { getCurrentChallengeContextForLex } from "@/lib/reading-challenges";
+import {
+  advanceTimerState,
+  createEmptyTimerState,
+  dismissActiveReminder,
+  isSafetySensitiveCategory,
+  LEX_REMINDER_CONFIG,
+  loadLexTimerState,
+  recordChatActivity,
+  saveLexTimerState,
+  shouldResetSession,
+  type LexReminderConfig,
+  type LexUsageTimerState,
+} from "@/lib/lex-usage-reminder";
 import { cn } from "@/lib/utils";
 
 type LexMessage = LexStoredMessage;
@@ -129,6 +143,8 @@ export type LexCompanionProps = LexCompanionContext & {
   hiddenByOverlay?: boolean;
   /** Optional storage adapter override (used for testing or future account sync). */
   memoryAdapter?: LexMemoryStorageAdapter | undefined;
+  /** Optional reminder interval override (defaults to centralized production intervals). */
+  reminderConfig?: LexReminderConfig | undefined;
 };
 
 export function LexCompanion({
@@ -146,6 +162,7 @@ export function LexCompanion({
   onJumpToPage,
   hiddenByOverlay = false,
   memoryAdapter = localLexMemoryAdapter,
+  reminderConfig = LEX_REMINDER_CONFIG,
 }: LexCompanionProps) {
   const headingId = useId();
   const activeProfileId = normalizeLexProfileId(profileId);
@@ -234,6 +251,11 @@ export function LexCompanion({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [failedHistory, setFailedHistory] = useState<LexChatTurn[] | null>(null);
 
+  const [timerState, setTimerState] = useState<LexUsageTimerState>(() =>
+    loadLexTimerState(activeProfileId, Date.now(), reminderConfig),
+  );
+  const [safetyHoldActive, setSafetyHoldActive] = useState(false);
+
   const lastScopeRef = useRef(`${activeProfileId}:${bookId}`);
   const lastProfileIdRef = useRef(activeProfileId);
   const conversationCreatedAtRef = useRef<string>(new Date().toISOString());
@@ -243,6 +265,15 @@ export function LexCompanion({
   savedConversationsRef.current = savedConversations;
   const conversationIdRef = useRef(conversationId);
   conversationIdRef.current = conversationId;
+  const timerStateRef = useRef<LexUsageTimerState>(timerState);
+  const prevTickAtRef = useRef<number>(Date.now());
+  const safetyHoldActiveRef = useRef(safetyHoldActive);
+  safetyHoldActiveRef.current = safetyHoldActive;
+  const safeFollowUpTurnsRef = useRef(0);
+  const isSendingRef = useRef(isSending);
+  isSendingRef.current = isSending;
+  const reminderConfigRef = useRef(reminderConfig);
+  reminderConfigRef.current = reminderConfig;
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
@@ -251,6 +282,52 @@ export function LexCompanion({
   const inFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
+
+  function commitTimerState(next: LexUsageTimerState) {
+    const prev = timerStateRef.current;
+    timerStateRef.current = next;
+    saveLexTimerState(activeProfileId, next);
+    if (
+      prev.sessionStarted !== next.sessionStarted ||
+      prev.activeReminderThresholdMs !== next.activeReminderThresholdMs ||
+      prev.activeReminderKind !== next.activeReminderKind ||
+      prev.lastTriggeredThresholdMs !== next.lastTriggeredThresholdMs
+    ) {
+      setTimerState(next);
+    }
+  }
+
+  function noteChatActivity(startSession = false) {
+    const now = Date.now();
+    const cfg = reminderConfigRef.current;
+    if (shouldResetSession(timerStateRef.current, now, cfg)) {
+      safetyHoldActiveRef.current = false;
+      safeFollowUpTurnsRef.current = 0;
+      setSafetyHoldActive(false);
+    }
+    const next = recordChatActivity(timerStateRef.current, now, {
+      startSession,
+      config: cfg,
+    });
+    prevTickAtRef.current = now;
+    if (next !== timerStateRef.current) {
+      commitTimerState(next);
+    }
+  }
+
+  function handleBackToReading() {
+    const next = dismissActiveReminder(timerStateRef.current, Date.now(), false);
+    commitTimerState(next);
+    onOpenChange(false);
+  }
+
+  function handleContinueChatting() {
+    const now = Date.now();
+    const next = dismissActiveReminder(timerStateRef.current, now, true);
+    prevTickAtRef.current = now;
+    commitTimerState(next);
+    inputRef.current?.focus({ preventScroll: true });
+  }
 
   function cancelPendingRequest() {
     requestSeqRef.current += 1;
@@ -299,8 +376,19 @@ export function LexCompanion({
   useEffect(() => {
     const scopeKey = `${activeProfileId}:${bookId}`;
     if (lastScopeRef.current === scopeKey) return;
+    const profileChanged = lastProfileIdRef.current !== activeProfileId;
     lastScopeRef.current = scopeKey;
     lastProfileIdRef.current = activeProfileId;
+
+    if (profileChanged) {
+      const loadedTimer = loadLexTimerState(activeProfileId, Date.now(), reminderConfigRef.current);
+      timerStateRef.current = loadedTimer;
+      setTimerState(loadedTimer);
+      prevTickAtRef.current = Date.now();
+      safetyHoldActiveRef.current = false;
+      safeFollowUpTurnsRef.current = 0;
+      setSafetyHoldActive(false);
+    }
 
     cancelPendingRequest();
     setSelectedLangOverride(undefined);
@@ -355,10 +443,92 @@ export function LexCompanion({
     }
     if (!open && wasOpenRef.current) {
       wasOpenRef.current = false;
-      launcherRef.current?.focus();
+      launcherRef.current?.focus({ preventScroll: true });
     }
     return undefined;
   }, [open]);
+
+  // Deterministic active chat usage timer (zero AI calls).
+  // Pauses immediately when closed, backgrounded, or after 2 minutes of inactivity.
+  // Resets session after 15 consecutive minutes without chat activity.
+  useEffect(() => {
+    const isPageVisible = () =>
+      typeof document === "undefined" ? true : document.visibilityState !== "hidden";
+
+    let visible = isPageVisible();
+
+    const syncResetIfExpired = (now: number) => {
+      if (shouldResetSession(timerStateRef.current, now, reminderConfig)) {
+        safetyHoldActiveRef.current = false;
+        safeFollowUpTurnsRef.current = 0;
+        setSafetyHoldActive(false);
+        const fresh = createEmptyTimerState();
+        timerStateRef.current = fresh;
+        saveLexTimerState(activeProfileId, fresh);
+        setTimerState(fresh);
+        prevTickAtRef.current = now;
+        return true;
+      }
+      return false;
+    };
+
+    const runTick = (forceOpen: boolean, forceVisible: boolean) => {
+      const now = Date.now();
+      const prev = prevTickAtRef.current;
+      prevTickAtRef.current = now;
+      if (syncResetIfExpired(now)) return;
+      const { state: next, changed } = advanceTimerState(timerStateRef.current, {
+        prevTickAt: prev,
+        now,
+        isOpen: forceOpen,
+        isVisible: forceVisible,
+        suppressReminders: isSendingRef.current || safetyHoldActiveRef.current,
+        config: reminderConfig,
+      });
+      if (changed) {
+        commitTimerState(next);
+      }
+    };
+
+    // On open or resume, check idle reset first and never count closed/background time.
+    const nowInit = Date.now();
+    syncResetIfExpired(nowInit);
+    prevTickAtRef.current = nowInit;
+
+    const handleVisibilityChange = () => {
+      const nextVisible = isPageVisible();
+      if (!nextVisible && visible) {
+        // Count only up to the moment the app entered background, then pause.
+        if (open) runTick(true, true);
+        visible = false;
+      } else if (nextVisible && !visible) {
+        visible = true;
+        const now = Date.now();
+        syncResetIfExpired(now);
+        prevTickAtRef.current = now;
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    if (!open) {
+      return () => {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      };
+    }
+
+    const intervalId = window.setInterval(() => {
+      runTick(true, visible);
+    }, reminderConfig.tickIntervalMs);
+
+    return () => {
+      // Flush active elapsed time up to the moment the dialog closes, then stop ticking.
+      if (visible) runTick(true, true);
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeProfileId, reminderConfig]);
 
   // Track the student's current book, chapter, and reading position smoothly as they navigate.
   useEffect(() => {
@@ -482,6 +652,28 @@ export function LexCompanion({
       setMessages(updatedMessages);
       persistConversation(updatedMessages, convId);
 
+      // Protect active safety conversations: never interrupt or crowd safety responses
+      // with routine break reminders until normal reading chat resumes.
+      if (isSafetySensitiveCategory(data.safetyCategory)) {
+        safetyHoldActiveRef.current = true;
+        safeFollowUpTurnsRef.current = 0;
+        setSafetyHoldActive(true);
+        if (timerStateRef.current.activeReminderThresholdMs !== null) {
+          commitTimerState({
+            ...timerStateRef.current,
+            activeReminderThresholdMs: null,
+            activeReminderKind: null,
+          });
+        }
+      } else if (safetyHoldActiveRef.current) {
+        safeFollowUpTurnsRef.current += 1;
+        if (safeFollowUpTurnsRef.current >= 2) {
+          safetyHoldActiveRef.current = false;
+          safeFollowUpTurnsRef.current = 0;
+          setSafetyHoldActive(false);
+        }
+      }
+
       if (data.fallbackLanguageUsed && data.unsupportedRequestedLanguage) {
         const usedLang = data.responseLanguage ?? effectiveResponseLang;
         setFallbackLangNotice(
@@ -545,6 +737,7 @@ export function LexCompanion({
     setDraft("");
     setPanelView("chat");
     persistConversation(nextMessages, activeConvId);
+    noteChatActivity(true);
     inputRef.current?.focus();
     void requestReply(toRequestHistory(nextMessages), nextMessages, activeConvId);
   }
@@ -579,6 +772,10 @@ export function LexCompanion({
     setFailedHistory(null);
     setPanelView("chat");
     setConfirmClearHistory(false);
+    safetyHoldActiveRef.current = false;
+    safeFollowUpTurnsRef.current = 0;
+    setSafetyHoldActive(false);
+    noteChatActivity(false);
     inputRef.current?.focus();
   }
 
@@ -609,6 +806,9 @@ export function LexCompanion({
     setErrorMessage(null);
     setFailedHistory(null);
     setConfirmClearHistory(false);
+    safetyHoldActiveRef.current = false;
+    safeFollowUpTurnsRef.current = 0;
+    setSafetyHoldActive(false);
   }
 
   function handleResetMemoryConfirmed() {
@@ -675,6 +875,7 @@ export function LexCompanion({
           role="dialog"
           aria-modal="false"
           aria-labelledby={headingId}
+          onPointerDown={() => noteChatActivity(false)}
           className={cn(
             "fixed inset-x-3 bottom-3 z-30 flex max-h-[min(36rem,calc(100dvh-2rem))] flex-col overflow-hidden rounded-3xl border border-border bg-card text-card-foreground shadow-2xl",
             "sm:inset-x-auto sm:bottom-20 sm:right-6 sm:h-[min(36rem,calc(100dvh-7rem))] sm:w-[min(24.5rem,calc(100vw-2rem))]",
@@ -1153,6 +1354,7 @@ export function LexCompanion({
               aria-live="polite"
               aria-relevant="additions"
               aria-label="Conversation with Lex"
+              onScroll={() => noteChatActivity(false)}
               className="flex-1 space-y-3 overflow-y-auto px-4 py-3.5"
             >
               {messages.map((msg) => {
@@ -1286,6 +1488,21 @@ export function LexCompanion({
             </div>
           )}
 
+          {panelView === "chat" &&
+            !safetyHoldActive &&
+            !isSending &&
+            timerState.activeReminderThresholdMs !== null &&
+            timerState.activeReminderKind !== null && (
+              <LexUsageReminderCard
+                kind={timerState.activeReminderKind}
+                thresholdMs={timerState.activeReminderThresholdMs}
+                language={effectiveResponseLang}
+                config={reminderConfig}
+                onBackToReading={handleBackToReading}
+                onContinueChatting={handleContinueChatting}
+              />
+            )}
+
           {/* Composer */}
           <form
             onSubmit={handleSubmit}
@@ -1297,8 +1514,14 @@ export function LexCompanion({
                 rows={1}
                 maxLength={MAX_LEX_MESSAGE_CHARS}
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={handleKeyDown}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  noteChatActivity(false);
+                }}
+                onKeyDown={(e) => {
+                  noteChatActivity(false);
+                  handleKeyDown(e);
+                }}
                 placeholder={
                   literaryMode
                     ? literaryLens

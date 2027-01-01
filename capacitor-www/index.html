@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1c472a" />
+    <title>Bibliosaurus</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+          max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+        font-family:
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          sans-serif;
+        background-color: #fcf5e6;
+        color: #1f3c27;
+      }
+      .card {
+        width: 100%;
+        max-width: 440px;
+        background: #fffdf8;
+        border: 2px solid #dfd3b9;
+        border-radius: 28px;
+        padding: 32px 24px;
+        text-align: center;
+        box-shadow: 0 12px 32px -18px rgba(28, 71, 42, 0.35);
+      }
+      img {
+        width: 112px;
+        height: 112px;
+        border-radius: 24px;
+        display: block;
+        margin: 0 auto 16px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 1.7rem;
+        line-height: 1.2;
+        color: #1c472a;
+      }
+      p {
+        margin: 0 0 14px;
+        font-size: 0.96rem;
+        line-height: 1.55;
+        color: #46614d;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.85em;
+        background: #efe6d1;
+        color: #1c472a;
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+      .note {
+        font-size: 0.84rem;
+        margin-top: 16px;
+        margin-bottom: 0;
+        color: #5b7361;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card" role="main">
+      <img src="./lex-icon.png" alt="Lex the dinosaur reading a book" width="112" height="112" />
+      <h1>Bibliosaurus Native Shell</h1>
+      <p>
+        This native wrapper connects securely to your deployed Bibliosaurus HTTPS server so Lex,
+        Supabase accounts, and reading progress stay in sync automatically.
+      </p>
+      <p>
+        Set <code>CAPACITOR_SERVER_URL</code> to your deployed HTTPS URL and run
+        <code>npm run cap:sync</code> before building Android or iOS.
+      </p>
+      <p class="note">See <code>CAPACITOR.md</code> in the project root for full build steps.</p>
+    </main>
+  </body>
+</html>

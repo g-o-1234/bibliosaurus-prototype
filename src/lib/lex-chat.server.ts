@@ -57,6 +57,27 @@ const RATE_LIMIT_MAX_REQUESTS = 20;
 const DEMO_BOOK_IDS = new Set([11, 16, 55, 113, 120, 236]);
 const MAX_CHAPTER_OUTLINE_ITEMS = 16;
 
+// Strictest supported Gemini Interactions API safety thresholds for ages 8–13.
+const LEX_MODEL_SAFETY_SETTINGS: Array<{
+  type: "harassment" | "hate_speech" | "sexually_explicit" | "dangerous_content" | "jailbreak";
+  threshold: "block_low_and_above";
+}> = [
+  { type: "harassment", threshold: "block_low_and_above" },
+  { type: "hate_speech", threshold: "block_low_and_above" },
+  { type: "sexually_explicit", threshold: "block_low_and_above" },
+  { type: "dangerous_content", threshold: "block_low_and_above" },
+  { type: "jailbreak", threshold: "block_low_and_above" },
+];
+
+function isBlockedInteractionStatus(interaction: { status?: string | undefined }): boolean {
+  return interaction.status === "failed" || interaction.status === "cancelled";
+}
+
+function blockedModelFallbackReply(lang: LexResponseLanguage, bookTitle?: string): string {
+  const safe = sanitizeAssistantReply("Here is your roast", bookTitle, lang);
+  return safe.reply;
+}
+
 type LoadedBook = {
   text: string;
   title?: string | undefined;
@@ -443,6 +464,7 @@ function buildSystemInstruction(opts: {
         ];
 
   const lines = [
+    ...buildLexSafetySystemLines(),
     ...buildLexPersonalityLines(tutoringPlan.readingStyle, memory?.preferredStyle, {
       toneContext: tutoringPlan.toneContext,
       responseDepth: tutoringPlan.responseDepth,
@@ -450,7 +472,6 @@ function buildSystemInstruction(opts: {
     }),
     ...languageLines,
     ...spoilerLines,
-    ...buildLexSafetySystemLines(),
     ...memoryLines,
     "You can help students explore characters, plot, relationships, themes, vocabulary, and literary context.",
     "Ground your response strictly in the real book passages provided in the latest user message inside <book_passages> tags:",
@@ -769,6 +790,7 @@ export async function generateLexChatReply(
     const targetLangName = getLexLanguageName(initialLang);
     const scriptRule = getLexLanguageScriptRule(initialLang);
     const smallTalkSystemInstruction = [
+      ...buildLexSafetySystemLines(),
       "You are Lex, a friendly, curious, lighthearted green dinosaur reading companion inside Bibliosaurus.",
       `Response language requirement: ALWAYS reply in ${targetLangName}. ${scriptRule}`,
       ...buildLexSmallTalkSystemLines({
@@ -780,7 +802,6 @@ export async function generateLexChatReply(
         isMetaOffTopicAsk,
       }),
       ...buildConversationVarietyLines(sanitizedHistory.slice(0, -1)),
-      ...buildLexSafetySystemLines(),
     ].join("\n\n");
 
     const smallTalkInput =
@@ -797,15 +818,36 @@ export async function generateLexChatReply(
         input: smallTalkInput,
         system_instruction: smallTalkSystemInstruction,
         generation_config: { thinking_level: "minimal" },
+        safety_settings: LEX_MODEL_SAFETY_SETTINGS,
         store: false,
       });
 
-      const rawReply = extractReplyText(
-        interaction as {
-          output_text?: string | undefined;
-          steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-        },
-      );
+      const interactionObj = interaction as {
+        status?: string | undefined;
+        output_text?: string | undefined;
+        steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+      };
+
+      if (isBlockedInteractionStatus(interactionObj)) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            reply:
+              safetyDecision.reply ?? blockedModelFallbackReply(initialLang, effectiveBookTitle),
+            model: "lex-safety-guard",
+            citations: [],
+            grounded: false,
+            bookTitle: effectiveBookTitle,
+            moderated: true,
+            safetyCategory: "model_safety_blocked",
+            responseLanguage: initialLang,
+            ...fallbackFields(initialLangState),
+          },
+        };
+      }
+
+      const rawReply = extractReplyText(interactionObj);
 
       if (rawReply) {
         const checked = sanitizeAssistantReply(rawReply, effectiveBookTitle, initialLang);
@@ -1062,15 +1104,36 @@ export async function generateLexChatReply(
       input,
       system_instruction: systemInstruction,
       generation_config: { thinking_level: "minimal" },
+      safety_settings: LEX_MODEL_SAFETY_SETTINGS,
       store: false,
     });
 
-    const rawReply = extractReplyText(
-      interaction as {
-        output_text?: string | undefined;
-        steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-      },
-    );
+    const interactionObj = interaction as {
+      status?: string | undefined;
+      output_text?: string | undefined;
+      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+    };
+
+    // Discard failed/cancelled/safety-blocked interactions and return a warm safe fallback.
+    if (isBlockedInteractionStatus(interactionObj)) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          reply: blockedModelFallbackReply(responseLanguage, effectiveBookTitle),
+          model: "lex-safety-guard",
+          citations: [],
+          grounded: false,
+          bookTitle: effectiveBookTitle,
+          moderated: true,
+          safetyCategory: "model_safety_blocked",
+          responseLanguage,
+          ...fallbackFields(langState),
+        },
+      };
+    }
+
+    const rawReply = extractReplyText(interactionObj);
 
     if (!rawReply) {
       return {

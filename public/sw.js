@@ -3,8 +3,8 @@
 // Supabase APIs, and live book discovery strictly network-only so account
 // switching and private reading data never serve stale cached responses.
 
-const STATIC_CACHE = "bibliosaurus-static-v2";
-const PAGES_CACHE = "bibliosaurus-pages-v2";
+const STATIC_CACHE = "bibliosaurus-static-v3";
+const PAGES_CACHE = "bibliosaurus-pages-v3";
 const CACHE_ALLOWLIST = [STATIC_CACHE, PAGES_CACHE];
 
 const PRECACHE_URLS = [
@@ -122,6 +122,7 @@ self.addEventListener("fetch", (event) => {
           if (
             response &&
             response.ok &&
+            !response.redirected &&
             response.type === "basic" &&
             !response.headers.get("cache-control")?.includes("no-store")
           ) {

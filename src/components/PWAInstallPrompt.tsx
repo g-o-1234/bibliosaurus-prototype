@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, Download, Monitor, Share2, Smartphone } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -28,6 +28,12 @@ export function PWAInstallInstructionsDialog({
 }: PWAInstallInstructionsDialogProps) {
   const [selectedTab, setSelectedTab] = useState<InstallPlatform>(platform);
 
+  useEffect(() => {
+    if (open) {
+      setSelectedTab(platform);
+    }
+  }, [open, platform]);
+
   const handleInstallClick = async () => {
     const outcome = await onPromptInstall();
     if (outcome === "accepted") {
@@ -38,7 +44,7 @@ export function PWAInstallInstructionsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg rounded-3xl">
+      <DialogContent className="max-h-[90dvh] max-w-lg overflow-y-auto rounded-3xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display text-xl">
             <img

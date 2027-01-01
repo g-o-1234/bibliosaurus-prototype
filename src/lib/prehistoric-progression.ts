@@ -9,9 +9,10 @@ export const MAP_PROGRESSION_CHANGE_EVENT = "bibliosaurus:map-progression-change
 /**
  * Unified exploration reward amounts credited directly into the existing
  * Fossil Energy and Dino Eggs ledger (reward_transactions).
+ * Discovering or clicking a creature on a prehistoric map never awards Fossil Energy.
  */
 export const EXPLORATION_REWARD_AMOUNTS = {
-  creatureDiscoveryEnergy: 3,
+  creatureDiscoveryEnergy: 0,
   activityCompletionEnergy: 5,
   badgeEggs: 10,
 } as const;

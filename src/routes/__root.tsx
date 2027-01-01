@@ -15,6 +15,9 @@ import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "@/components/ui/sonner";
+import { AppLaunchScreen, StandaloneBootSplash } from "@/components/AppLaunchScreen";
+import { NativeAppBootstrap } from "@/components/NativeAppBootstrap";
+import { toast } from "sonner";
 
 function NotFoundComponent() {
   return (
@@ -81,6 +84,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      { name: "theme-color", content: "#1c472a", media: "(prefers-color-scheme: light)" },
+      { name: "theme-color", content: "#152a1d", media: "(prefers-color-scheme: dark)" },
       { name: "theme-color", content: "#1c472a" },
       { name: "mobile-web-app-capable", content: "yes" },
       { name: "apple-mobile-web-app-capable", content: "yes" },
@@ -110,6 +115,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   }),
   shellComponent: RootShell,
   component: RootComponent,
+  pendingComponent: () => <AppLaunchScreen />,
   notFoundComponent: NotFoundComponent,
   errorComponent: ErrorComponent,
 });
@@ -163,10 +169,45 @@ function RootComponent() {
       return;
     }
 
+    let refreshing = false;
+    const onControllerChange = () => {
+      if (refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    };
+
+    const promptUpdate = (worker: ServiceWorker) => {
+      toast("A new version of Bibliosaurus is ready", {
+        id: "pwa-update-available",
+        duration: 12000,
+        action: {
+          label: "Update",
+          onClick: () => {
+            navigator.serviceWorker.addEventListener("controllerchange", onControllerChange, {
+              once: true,
+            });
+            worker.postMessage({ type: "SKIP_WAITING" });
+          },
+        },
+      });
+    };
+
     const registerSW = () => {
       navigator.serviceWorker
         .register("/sw.js", { scope: "/" })
         .then((registration) => {
+          if (registration.waiting && navigator.serviceWorker.controller) {
+            promptUpdate(registration.waiting);
+          }
+          registration.addEventListener("updatefound", () => {
+            const installing = registration.installing;
+            if (!installing) return;
+            installing.addEventListener("statechange", () => {
+              if (installing.state === "installed" && navigator.serviceWorker.controller) {
+                promptUpdate(installing);
+              }
+            });
+          });
           void registration.update().catch(() => undefined);
         })
         .catch(() => {
@@ -175,10 +216,14 @@ function RootComponent() {
     };
     if (document.readyState === "complete") {
       registerSW();
-      return;
+      return () =>
+        navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
     }
     window.addEventListener("load", registerSW, { once: true });
-    return () => window.removeEventListener("load", registerSW);
+    return () => {
+      window.removeEventListener("load", registerSW);
+      navigator.serviceWorker.removeEventListener("controllerchange", onControllerChange);
+    };
   }, []);
 
   useEffect(() => {
@@ -194,6 +239,8 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <Outlet />
+      <NativeAppBootstrap />
+      <StandaloneBootSplash />
       <Toaster position="top-center" richColors />
     </QueryClientProvider>
   );

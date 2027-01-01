@@ -32,7 +32,7 @@ import {
   type PrehistoricMap,
   type PrehistoricMapId,
 } from "@/lib/prehistoric-maps";
-import { EXPLORATION_REWARD_AMOUNTS, type MapUnlockStatus } from "@/lib/prehistoric-progression";
+import type { MapUnlockStatus } from "@/lib/prehistoric-progression";
 import { cn } from "@/lib/utils";
 
 type MapArtworkProps = {
@@ -1114,8 +1114,7 @@ export function PrehistoricMapDetail({
               </span>
               <span className="font-medium" style={{ color: map.theme.mutedInk }}>
                 {mapStats.landmarksVisited} of {mapStats.landmarksTotal} landmarks ·{" "}
-                {mapStats.activitiesDone} of {mapStats.activitiesTotal} activities · +
-                {EXPLORATION_REWARD_AMOUNTS.creatureDiscoveryEnergy} energy per creature
+                {mapStats.activitiesDone} of {mapStats.activitiesTotal} activities
               </span>
             </div>
             <Bar value={mapStats.creaturesPercent} className="h-2.5" />

@@ -1,0 +1,133 @@
+name: Build Android Debug APK
+
+# Manual trigger only so you control GitHub Actions usage.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-debug-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CAPACITOR_MODE: remote
+  CAPACITOR_SERVER_URL: https://bibliosaurus-prototype.vercel.app
+  CAPACITOR_APP_ID: com.bibliosaurus.app
+
+jobs:
+  build-android-debug:
+    name: Build Bibliosaurus Android Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies from lockfile
+        run: bun install --frozen-lockfile
+
+      - name: Set up Java JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK and build tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools build-tools;36.0.0 platforms;android-36
+
+      - name: Verify Capacitor remote-mode configuration
+        run: |
+          node -e '
+            const { loadConfig } = require("./node_modules/@capacitor/cli/dist/config.js");
+            loadConfig().then((cfg) => {
+              const ext = cfg.app.extConfig;
+              if (ext.webDir !== "capacitor-www") {
+                throw new Error(`Expected remote webDir "capacitor-www", got "${ext.webDir}"`);
+              }
+              if (ext.server?.url !== process.env.CAPACITOR_SERVER_URL) {
+                throw new Error(`Expected server.url "${process.env.CAPACITOR_SERVER_URL}", got "${ext.server?.url}"`);
+              }
+              if (cfg.app.appId !== process.env.CAPACITOR_APP_ID) {
+                throw new Error(`Expected appId "${process.env.CAPACITOR_APP_ID}", got "${cfg.app.appId}"`);
+              }
+              if (ext.server?.cleartext !== false) {
+                throw new Error("Expected cleartext=false for HTTPS remote mode");
+              }
+              console.log("Verified Capacitor config:", {
+                appId: cfg.app.appId,
+                appName: cfg.app.appName,
+                webDir: ext.webDir,
+                serverUrl: ext.server?.url,
+                allowNavigation: ext.server?.allowNavigation,
+              });
+            }).catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '
+
+      - name: Generate Android project if missing
+        run: |
+          if [ ! -d "android" ]; then
+            echo "Generating Android project (iOS is skipped)..."
+            npx cap add android
+          else
+            echo "Existing android/ directory found — preserving it."
+          fi
+
+      - name: Generate Android app icons and splash screens
+        run: |
+          for asset in \
+            resources/icon-only.png \
+            resources/icon-foreground.png \
+            resources/icon-background.png \
+            resources/splash.png \
+            resources/splash-dark.png; do
+            test -s "$asset"
+          done
+          npx --yes @capacitor/assets@4 generate --android \
+            --iconBackgroundColor '#fcf5e6' \
+            --iconBackgroundColorDark '#fcf5e6' \
+            --splashBackgroundColor '#fcf5e6' \
+            --splashBackgroundColorDark '#152a1d'
+
+      - name: Sync Capacitor for Android only
+        run: |
+          npx cap sync android
+          grep -q "bibliosaurus-prototype.vercel.app" android/app/src/main/assets/capacitor.config.json
+          grep -q "com.bibliosaurus.app" android/app/src/main/assets/capacitor.config.json
+
+      - name: Build debug APK with Gradle
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Verify and stage debug APK
+        run: |
+          APK_SOURCE="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK_SOURCE"
+          mkdir -p dist-apk
+          cp "$APK_SOURCE" dist-apk/Bibliosaurus-debug.apk
+          ls -lh dist-apk/Bibliosaurus-debug.apk
+
+      - name: Upload Bibliosaurus Android Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Bibliosaurus-Android-Debug
+          path: dist-apk/Bibliosaurus-debug.apk
+          retention-days: 7
+          if-no-files-found: error

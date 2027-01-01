@@ -11,11 +11,7 @@ import {
 import { usePrehistoricExploration } from "@/hooks/use-prehistoric-exploration";
 import type { PrehistoricCreature } from "@/lib/prehistoric-creatures";
 import type { MapDiscoveryActivity, PrehistoricMapKey } from "@/lib/prehistoric-exploration";
-import {
-  getPrehistoricMapById,
-  PREHISTORIC_MAPS,
-  type PrehistoricMapId,
-} from "@/lib/prehistoric-maps";
+import { PREHISTORIC_MAPS, type PrehistoricMapId } from "@/lib/prehistoric-maps";
 import {
   ACCOUNT_CHANGE_EVENT,
   computeTotalEnergyMilestone,
@@ -198,27 +194,11 @@ export function useMapProgression(): MapProgressionSnapshot {
     })();
   }, [dataReady, earnedBadges, stored, persistStored, refreshMe]);
 
-  const claimCreatureReward = useCallback(
-    async (creature: PrehistoricCreature) => {
-      try {
-        const mapName = getPrehistoricMapById(creature.mapId).name;
-        const res = await rpc<{ awarded: boolean; amount: number }>("claim_map_reward", {
-          p_kind: "creature",
-          p_ref_id: creature.id,
-          p_label: `Discovered ${creature.name} (${mapName})`,
-        });
-        if (res?.awarded) {
-          refreshMe();
-          toast.success(`Discovered ${creature.name}!`, {
-            description: `+${res.amount} Fossil Energy added to your balance.`,
-          });
-        }
-      } catch {
-        // Keep local discovery saved cleanly when backend RPC is unavailable.
-      }
-    },
-    [refreshMe],
-  );
+  const claimCreatureReward = useCallback(async (creature: PrehistoricCreature) => {
+    toast.success(`Discovered ${creature.name}!`, {
+      description: "Added to your Collection Journal.",
+    });
+  }, []);
 
   const claimActivityReward = useCallback(
     async (activity: MapDiscoveryActivity) => {

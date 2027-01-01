@@ -2,7 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SettingsPWAInstallControls, SidebarInstallButton } from "@/components/PWAInstallPrompt";
+import { AppLaunchScreen, StandaloneBootSplash } from "@/components/AppLaunchScreen";
+import {
+  PWAInstallInstructionsDialog,
+  SettingsPWAInstallControls,
+  SidebarInstallButton,
+} from "@/components/PWAInstallPrompt";
 import {
   clearServiceWorkerPageCache,
   type BeforeInstallPromptEvent,
@@ -77,6 +82,7 @@ describe("PWA manifest, icons, offline page, and service worker", () => {
     expect(sw).toContain("gutendex.com");
     expect(sw).toContain("CLEAR_PAGE_CACHE");
     expect(sw).toContain("/offline.html");
+    expect(sw).toContain("!response.redirected");
   });
 });
 
@@ -180,5 +186,122 @@ describe("PWA install prompt controls", () => {
 
     clearServiceWorkerPageCache();
     expect(postMessage).toHaveBeenCalledWith({ type: "CLEAR_PAGE_CACHE" });
+  });
+
+  it("auto-selects the detected platform tab when the install dialog opens", async () => {
+    const { rerender } = render(
+      <PWAInstallInstructionsDialog
+        open={false}
+        onOpenChange={vi.fn()}
+        platform="desktop"
+        canPromptInstall={false}
+        onPromptInstall={vi.fn().mockResolvedValue("unavailable")}
+      />,
+    );
+
+    rerender(
+      <PWAInstallInstructionsDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        platform="ios"
+        canPromptInstall={false}
+        onPromptInstall={vi.fn().mockResolvedValue("unavailable")}
+      />,
+    );
+
+    expect(await screen.findByRole("tab", { name: /iphone \/ ipad/i })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(screen.getByText(/safari on iphone or ipad/i)).toBeInTheDocument();
+
+    rerender(
+      <PWAInstallInstructionsDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        platform="android"
+        canPromptInstall={false}
+        onPromptInstall={vi.fn().mockResolvedValue("unavailable")}
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: /android/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText(/chrome on android/i)).toBeInTheDocument();
+  });
+});
+
+describe("App launch and loading experience", () => {
+  const originalMatchMedia = window.matchMedia;
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: originalMatchMedia,
+    });
+    vi.useRealTimers();
+  });
+
+  it("renders an accessible branded loading screen with Lex", () => {
+    render(
+      <AppLaunchScreen
+        message="Loading your adventure…"
+        submessage="Lex is checking your bookshelf."
+      />,
+    );
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("aria-busy", "true");
+    expect(status).toHaveTextContent("Bibliosaurus");
+    expect(screen.getByAltText("Lex the reading dinosaur")).toBeInTheDocument();
+    expect(screen.getByText("Loading your adventure…")).toBeInTheDocument();
+    expect(screen.getByText("Lex is checking your bookshelf.")).toBeInTheDocument();
+  });
+
+  it("skips the standalone boot splash in a normal browser tab", () => {
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+
+    const { container } = render(<StandaloneBootSplash />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it("shows the standalone boot splash once per session and dismisses it automatically", () => {
+    vi.useFakeTimers();
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query === "(display-mode: standalone)",
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+
+    const { unmount } = render(
+      <StandaloneBootSplash visibleDurationMs={200} fadeDurationMs={100} />,
+    );
+    expect(screen.getByTestId("standalone-boot-splash")).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(screen.queryByTestId("standalone-boot-splash")).not.toBeInTheDocument();
+
+    unmount();
+
+    // Subsequent mounts within the same session should not replay the splash.
+    render(<StandaloneBootSplash visibleDurationMs={200} fadeDurationMs={100} />);
+    expect(screen.queryByTestId("standalone-boot-splash")).not.toBeInTheDocument();
   });
 });

@@ -674,9 +674,8 @@ export function runDemoAction(name: string, args: Record<string, unknown>) {
       if (!PREHISTORIC_CREATURES.some((c) => c.id === refId)) {
         throw new Error("Unknown prehistoric creature");
       }
-      currency = "energy";
-      amount = EXPLORATION_REWARD_AMOUNTS.creatureDiscoveryEnergy;
-      txRef = `map-discovery:${refId}`;
+      // Discovering or clicking a creature on a prehistoric map must never award Fossil Energy.
+      return { awarded: false, currency: "energy", amount: 0, ref: `map-discovery:${refId}` };
     } else if (kind === "activity") {
       if (!MAP_DISCOVERY_ACTIVITIES.some((a) => a.id === refId)) {
         throw new Error("Unknown discovery activity");
