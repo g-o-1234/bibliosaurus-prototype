@@ -18,6 +18,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { BookCard } from "@/components/BookCard";
+import { ChallengeCategoryIcon } from "@/components/ChallengesPanel";
 import {
   Bar,
   Card,
@@ -28,6 +29,7 @@ import {
   LexSays,
   PageHeader,
 } from "@/components/brand";
+import { useReadingChallenges } from "@/hooks/use-challenges";
 import {
   rpc,
   useAchievements,
@@ -55,6 +57,7 @@ import {
   type VocabEntry,
 } from "@/lib/guest-store";
 import { getCanonicalAliasMap, migrateDuplicateBookReferences } from "@/lib/book-migration";
+import { requestOpenOnboarding } from "@/lib/onboarding";
 import { buildReadingProgressSummary, formatDuration } from "@/lib/progress-stats";
 import { cn } from "@/lib/utils";
 
@@ -95,6 +98,7 @@ function Dashboard() {
   const { data: achievements } = useAchievements();
   const { data: userAchievements } = useUserAchievements();
   const { data: transactions } = useTransactions(30);
+  const readingChallenges = useReadingChallenges();
 
   const [chapters, setChapters] = useState<ChapterReadRecord[]>([]);
   const [quizHistory, setQuizHistory] = useState<Record<string, QuizAttemptRecord>>({});
@@ -179,6 +183,14 @@ function Dashboard() {
         <div className="flex flex-wrap items-center gap-2">
           <EggBadge value={summary.eggs} />
           <EnergyBadge value={summary.energy} />
+          <button
+            type="button"
+            onClick={requestOpenOnboarding}
+            className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-3 py-1 text-xs font-bold text-foreground hover:border-primary hover:text-primary"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden />
+            Quick tour
+          </button>
         </div>
       </div>
 
@@ -555,6 +567,112 @@ function Dashboard() {
           </div>
         </Card>
       </div>
+
+      {/* Optional Reading Challenges & Milestone Badges */}
+      <section
+        aria-label="Active reading challenges and badges"
+        className="grid gap-6 lg:grid-cols-2"
+      >
+        <Card className="space-y-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-lg font-semibold">
+                <Award className="h-5 w-5 text-primary" aria-hidden />
+                Active reading challenges
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Optional goals you chose to join — go at your own pace.
+              </p>
+            </div>
+            <Link
+              to="/achievements"
+              className="shrink-0 text-xs font-bold text-primary hover:underline"
+            >
+              Choose challenges →
+            </Link>
+          </div>
+
+          {readingChallenges.joinedChallenges.length === 0 ? (
+            <div className="rounded-2xl bg-muted/50 p-4 text-sm text-muted-foreground">
+              You haven’t joined any weekly or monthly challenges yet.{" "}
+              <Link to="/achievements" className="font-bold text-primary hover:underline">
+                Browse optional challenges
+              </Link>{" "}
+              like exploring a new genre, reading stories from different countries, or collecting
+              new words.
+            </div>
+          ) : (
+            <ul className="space-y-3">
+              {readingChallenges.joinedChallenges.slice(0, 4).map((ch) => (
+                <li key={ch.id} className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ChallengeCategoryIcon category={ch.category} className="p-2" />
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold">{ch.title}</div>
+                        <div className="text-[11px] text-muted-foreground capitalize">
+                          {ch.period} · {ch.daysLeft}d left
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-xs font-bold text-primary tabular-nums">
+                      {ch.completed ? "Done!" : `${ch.current}/${ch.target} ${ch.unitLabel}`}
+                    </span>
+                  </div>
+                  <Bar value={ch.percent} className="h-2" />
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+
+        <Card className="space-y-4">
+          <div className="flex items-baseline justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 text-lg font-semibold">
+                <Trophy className="h-5 w-5 text-egg-foreground" aria-hidden />
+                Milestone badges ({readingChallenges.earnedBadges.length}/
+                {readingChallenges.badges.length})
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Celebrations for variety, curiosity, and understanding.
+              </p>
+            </div>
+            <Link
+              to="/achievements"
+              className="shrink-0 text-xs font-bold text-primary hover:underline"
+            >
+              View all →
+            </Link>
+          </div>
+
+          {readingChallenges.earnedBadges.length === 0 ? (
+            <div className="rounded-2xl bg-muted/50 p-4 text-sm text-muted-foreground">
+              No milestone badges yet — save a few new words, explore a genre, or ask Lex about a
+              chapter to earn your first!
+            </div>
+          ) : (
+            <ul className="divide-y divide-border text-sm">
+              {readingChallenges.earnedBadges.slice(0, 4).map((badge) => (
+                <li key={badge.id} className="flex items-center justify-between gap-3 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <ChallengeCategoryIcon category={badge.category} className="rounded-full p-2" />
+                    <div className="min-w-0">
+                      <div className="truncate font-semibold">{badge.name}</div>
+                      <div className="truncate text-xs text-muted-foreground">
+                        {badge.description}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                    {badge.earnedAt ? new Date(badge.earnedAt).toLocaleDateString() : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </section>
 
       {/* Tabbed Deep-Dive: Quiz Results & Vocabulary vs Achievements */}
       <section aria-label="Detailed learning progress" className="space-y-4">

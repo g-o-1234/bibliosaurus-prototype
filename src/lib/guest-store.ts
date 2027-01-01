@@ -1,4 +1,5 @@
 import { sortAnnotationsByLocation, type BookAnnotation } from "./annotations";
+import { scopedStorageGet, scopedStorageSet } from "./account-switcher";
 
 export type FavoriteBook = {
   id: number;
@@ -16,10 +17,28 @@ export type VocabEntry = {
   pos?: string;
   pronunciation?: string;
   example?: string;
+  passage?: string;
   translation?: string;
+  sourceLang?: string;
+  targetLang?: string;
   bookId?: number;
   bookTitle?: string;
+  chapterTitle?: string;
+  pageNumber?: number;
+  collectionIds?: string[];
+  familiar?: boolean;
+  familiarAt?: string;
+  reviewCount?: number;
+  correctCount?: number;
+  lastReviewedAt?: string;
   savedAt: string;
+};
+
+export type VocabCollection = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type QuizAttemptRecord = {
@@ -69,9 +88,11 @@ export type CustomCollection = {
 
 const FAVORITES_KEY = "bibliosaurus:guest:favorites:v1";
 const VOCAB_KEY = "bibliosaurus:guest:vocabulary:v1";
+const VOCAB_COLLECTIONS_KEY = "bibliosaurus:guest:vocab-collections:v1";
 const QUIZ_KEY = "bibliosaurus:guest:quizzes:v1";
 const ZH_SCRIPT_KEY = "bibliosaurus:zh-script:v1";
 const READER_FONT_KEY = "bibliosaurus:reader-font:v1";
+const READING_ACCESSIBILITY_KEY = "bibliosaurus:reading-accessibility:v1";
 const TTS_SETTINGS_KEY = "bibliosaurus:tts-settings:v1";
 const TTS_RESUME_KEY = "bibliosaurus:tts-resume:v1";
 const BILINGUAL_SETTINGS_KEY = "bibliosaurus:bilingual-settings:v1";
@@ -83,7 +104,7 @@ const CHAPTERS_SEEDED_KEY = "bibliosaurus:guest:chapters-seeded:v1";
 function readJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = scopedStorageGet(key);
     if (!raw) return fallback;
     return JSON.parse(raw) as T;
   } catch {
@@ -94,7 +115,7 @@ function readJson<T>(key: string, fallback: T): T {
 function writeJson<T>(key: string, value: T) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    scopedStorageSet(key, JSON.stringify(value));
   } catch {
     /* ignore storage quota errors */
   }
@@ -143,16 +164,71 @@ export function hasSavedVocabWord(word: string): boolean {
 export function saveVocabularyWord(entry: Omit<VocabEntry, "id" | "savedAt">): VocabEntry[] {
   const list = getVocabulary();
   const norm = entry.word.trim().toLowerCase();
+  const existing = list.find((item) => item.word.toLowerCase() === norm);
   const filtered = list.filter((item) => item.word.toLowerCase() !== norm);
-  const next: VocabEntry[] = [
-    {
+  const mergedCollectionIds = entry.collectionIds ?? existing?.collectionIds;
+  const saved: VocabEntry = {
+    ...(existing ?? {}),
+    ...entry,
+    id: existing?.id ?? `${norm}-${Date.now()}`,
+    word: entry.word.trim(),
+    passage: entry.passage ?? existing?.passage,
+    chapterTitle: entry.chapterTitle ?? existing?.chapterTitle,
+    pageNumber: entry.pageNumber ?? existing?.pageNumber,
+    sourceLang: entry.sourceLang ?? existing?.sourceLang,
+    targetLang: entry.targetLang ?? existing?.targetLang,
+    translation: entry.translation ?? existing?.translation,
+    collectionIds:
+      mergedCollectionIds && mergedCollectionIds.length > 0
+        ? [...new Set(mergedCollectionIds)]
+        : undefined,
+    familiar: entry.familiar ?? existing?.familiar,
+    familiarAt: entry.familiarAt ?? existing?.familiarAt,
+    reviewCount: entry.reviewCount ?? existing?.reviewCount,
+    correctCount: entry.correctCount ?? existing?.correctCount,
+    lastReviewedAt: entry.lastReviewedAt ?? existing?.lastReviewedAt,
+    savedAt: existing?.savedAt ?? new Date().toISOString(),
+  };
+  const next: VocabEntry[] = [saved, ...filtered];
+  writeJson(VOCAB_KEY, next);
+  return next;
+}
+
+export function setVocabularyFamiliar(wordOrId: string, familiar: boolean): VocabEntry[] {
+  const norm = wordOrId.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const next = getVocabulary().map((entry) => {
+    if (entry.id !== wordOrId && entry.word.toLowerCase() !== norm) return entry;
+    return {
       ...entry,
-      id: `${norm}-${Date.now()}`,
-      word: entry.word.trim(),
-      savedAt: new Date().toISOString(),
-    },
-    ...filtered,
-  ];
+      familiar,
+      familiarAt: familiar ? now : undefined,
+    };
+  });
+  writeJson(VOCAB_KEY, next);
+  return next;
+}
+
+export function recordVocabularyReview(
+  wordOrId: string,
+  remembered: boolean,
+  markFamiliarWhenRemembered = false,
+): VocabEntry[] {
+  const norm = wordOrId.trim().toLowerCase();
+  const now = new Date().toISOString();
+  const next = getVocabulary().map((entry) => {
+    if (entry.id !== wordOrId && entry.word.toLowerCase() !== norm) return entry;
+    const reviewCount = (entry.reviewCount ?? 0) + 1;
+    const correctCount = (entry.correctCount ?? 0) + (remembered ? 1 : 0);
+    const shouldMarkFamiliar = markFamiliarWhenRemembered && remembered;
+    return {
+      ...entry,
+      reviewCount,
+      correctCount,
+      lastReviewedAt: now,
+      ...(shouldMarkFamiliar ? { familiar: true, familiarAt: entry.familiarAt ?? now } : {}),
+    };
+  });
   writeJson(VOCAB_KEY, next);
   return next;
 }
@@ -162,6 +238,84 @@ export function removeVocabularyWord(wordOrId: string): VocabEntry[] {
   const next = getVocabulary().filter(
     (entry) => entry.id !== wordOrId && entry.word.toLowerCase() !== norm,
   );
+  writeJson(VOCAB_KEY, next);
+  return next;
+}
+
+/* ---------- Vocabulary Word Collections ---------- */
+
+export function getVocabCollections(): VocabCollection[] {
+  return readJson<VocabCollection[]>(VOCAB_COLLECTIONS_KEY, []);
+}
+
+export function createVocabCollection(name: string): {
+  created: VocabCollection;
+  collections: VocabCollection[];
+} {
+  const cleanName = name.trim().slice(0, 40);
+  if (!cleanName) throw new Error("Enter a collection name.");
+  const existing = getVocabCollections();
+  if (existing.some((c) => c.name.toLowerCase() === cleanName.toLowerCase())) {
+    throw new Error(`You already have a word collection named “${cleanName}”.`);
+  }
+  const now = new Date().toISOString();
+  const created: VocabCollection = {
+    id: generateId("vcol"),
+    name: cleanName,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const next = [created, ...existing];
+  writeJson(VOCAB_COLLECTIONS_KEY, next);
+  return { created, collections: next };
+}
+
+export function renameVocabCollection(collectionId: string, name: string): VocabCollection[] {
+  const cleanName = name.trim().slice(0, 40);
+  if (!cleanName) throw new Error("Enter a collection name.");
+  const existing = getVocabCollections();
+  if (
+    existing.some((c) => c.id !== collectionId && c.name.toLowerCase() === cleanName.toLowerCase())
+  ) {
+    throw new Error(`Another collection is already named “${cleanName}”.`);
+  }
+  const now = new Date().toISOString();
+  const next = existing.map((c) =>
+    c.id === collectionId ? { ...c, name: cleanName, updatedAt: now } : c,
+  );
+  writeJson(VOCAB_COLLECTIONS_KEY, next);
+  return next;
+}
+
+export function deleteVocabCollection(collectionId: string): {
+  collections: VocabCollection[];
+  vocabulary: VocabEntry[];
+} {
+  const collections = getVocabCollections().filter((c) => c.id !== collectionId);
+  writeJson(VOCAB_COLLECTIONS_KEY, collections);
+  const vocabulary = getVocabulary().map((entry) => {
+    if (!entry.collectionIds?.includes(collectionId)) return entry;
+    const rest = entry.collectionIds.filter((id) => id !== collectionId);
+    return { ...entry, collectionIds: rest.length > 0 ? rest : undefined };
+  });
+  writeJson(VOCAB_KEY, vocabulary);
+  return { collections, vocabulary };
+}
+
+export function toggleWordInVocabCollection(wordOrId: string, collectionId: string): VocabEntry[] {
+  const norm = wordOrId.trim().toLowerCase();
+  const next = getVocabulary().map((entry) => {
+    if (entry.id !== wordOrId && entry.word.toLowerCase() !== norm) return entry;
+    const current = entry.collectionIds ?? [];
+    const exists = current.includes(collectionId);
+    const updated = exists
+      ? current.filter((id) => id !== collectionId)
+      : [...current, collectionId];
+    return {
+      ...entry,
+      collectionIds: updated.length > 0 ? updated : undefined,
+    };
+  });
   writeJson(VOCAB_KEY, next);
   return next;
 }
@@ -261,9 +415,9 @@ export function markBookChaptersCompleted(bookId: number): ChapterReadRecord[] {
 export function seedDemoChaptersIfNeeded() {
   if (typeof window === "undefined") return;
   try {
-    if (window.localStorage.getItem(CHAPTERS_SEEDED_KEY)) return;
+    if (scopedStorageGet(CHAPTERS_SEEDED_KEY)) return;
     if (getChaptersRead().length > 0) {
-      window.localStorage.setItem(CHAPTERS_SEEDED_KEY, "1");
+      scopedStorageSet(CHAPTERS_SEEDED_KEY, "1");
       return;
     }
     const dayAgo = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
@@ -296,7 +450,7 @@ export function seedDemoChaptersIfNeeded() {
     addRange(11, "Alice's Adventures in Wonderland", 4, 12, 3, 0);
     addRange(120, "Treasure Island", 3, 34, 2, 1);
     writeJson(CHAPTERS_KEY, seeded);
-    window.localStorage.setItem(CHAPTERS_SEEDED_KEY, "1");
+    scopedStorageSet(CHAPTERS_SEEDED_KEY, "1");
   } catch {
     /* ignore storage unavailable */
   }
@@ -325,6 +479,167 @@ export function getSavedReaderFont(): ReaderFontOption {
 
 export function saveReaderFont(font: ReaderFontOption) {
   writeJson(READER_FONT_KEY, font);
+  // Keep unified reading accessibility record aligned when font is updated directly
+  if (typeof window !== "undefined") {
+    try {
+      const raw = scopedStorageGet(READING_ACCESSIBILITY_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ReadingAccessibilitySettings>;
+        writeJson(
+          READING_ACCESSIBILITY_KEY,
+          sanitizeReadingAccessibility({ ...parsed, fontFamily: font }),
+        );
+      }
+    } catch {
+      /* ignore corrupt cache */
+    }
+  }
+}
+
+/* ---------- Reading Accessibility Settings ---------- */
+
+export type ReaderThemeOption = "light" | "sepia" | "dark";
+
+export type ReadingAccessibilitySettings = {
+  fontSize: number; // 14..32 px
+  lineSpacing: number; // 1.2..2.4
+  marginPx: number; // 12..96 px horizontal padding
+  textWidth: number; // 480..960 px max reading column width
+  theme: ReaderThemeOption;
+  fontFamily: ReaderFontOption;
+  reducedMotion: boolean;
+  highlightCurrentSentence: boolean;
+};
+
+export const READING_ACCESSIBILITY_LIMITS = {
+  fontSize: { min: 14, max: 32, step: 1 },
+  lineSpacing: { min: 1.2, max: 2.4, step: 0.1 },
+  marginPx: { min: 12, max: 96, step: 4 },
+  textWidth: { min: 480, max: 960, step: 20 },
+} as const;
+
+export const DEFAULT_READING_ACCESSIBILITY: ReadingAccessibilitySettings = {
+  fontSize: 20,
+  lineSpacing: 1.7,
+  marginPx: 20,
+  textWidth: 680,
+  theme: "light",
+  fontFamily: "default",
+  reducedMotion: false,
+  highlightCurrentSentence: true,
+};
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number, decimals = 0) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const clamped = Math.min(max, Math.max(min, value));
+  if (decimals <= 0) return Math.round(clamped);
+  const factor = 10 ** decimals;
+  return Math.round(clamped * factor) / factor;
+}
+
+export function sanitizeReadingAccessibility(
+  raw: Partial<ReadingAccessibilitySettings> | null | undefined,
+  fallbackFont: ReaderFontOption = "default",
+): ReadingAccessibilitySettings {
+  const input = raw ?? {};
+  const theme: ReaderThemeOption =
+    input.theme === "dark" || input.theme === "sepia" || input.theme === "light"
+      ? input.theme
+      : DEFAULT_READING_ACCESSIBILITY.theme;
+  const fontFamily: ReaderFontOption =
+    input.fontFamily === "opendyslexic"
+      ? "opendyslexic"
+      : input.fontFamily === "default"
+        ? "default"
+        : fallbackFont;
+
+  return {
+    fontSize: clampNumber(
+      input.fontSize,
+      READING_ACCESSIBILITY_LIMITS.fontSize.min,
+      READING_ACCESSIBILITY_LIMITS.fontSize.max,
+      DEFAULT_READING_ACCESSIBILITY.fontSize,
+    ),
+    lineSpacing: clampNumber(
+      input.lineSpacing,
+      READING_ACCESSIBILITY_LIMITS.lineSpacing.min,
+      READING_ACCESSIBILITY_LIMITS.lineSpacing.max,
+      DEFAULT_READING_ACCESSIBILITY.lineSpacing,
+      1,
+    ),
+    marginPx: clampNumber(
+      input.marginPx,
+      READING_ACCESSIBILITY_LIMITS.marginPx.min,
+      READING_ACCESSIBILITY_LIMITS.marginPx.max,
+      DEFAULT_READING_ACCESSIBILITY.marginPx,
+    ),
+    textWidth: clampNumber(
+      input.textWidth,
+      READING_ACCESSIBILITY_LIMITS.textWidth.min,
+      READING_ACCESSIBILITY_LIMITS.textWidth.max,
+      DEFAULT_READING_ACCESSIBILITY.textWidth,
+    ),
+    theme,
+    fontFamily,
+    reducedMotion:
+      typeof input.reducedMotion === "boolean"
+        ? input.reducedMotion
+        : DEFAULT_READING_ACCESSIBILITY.reducedMotion,
+    highlightCurrentSentence:
+      typeof input.highlightCurrentSentence === "boolean"
+        ? input.highlightCurrentSentence
+        : DEFAULT_READING_ACCESSIBILITY.highlightCurrentSentence,
+  };
+}
+
+export const READING_A11Y_CHANGE_EVENT = "bibliosaurus:reading-accessibility-change";
+
+export function applyReducedMotionToDocument(enabled: boolean) {
+  if (typeof document === "undefined") return;
+  if (enabled) {
+    document.documentElement.dataset.reducedMotion = "true";
+  } else {
+    delete document.documentElement.dataset.reducedMotion;
+  }
+}
+
+export function getSavedReadingAccessibility(): ReadingAccessibilitySettings {
+  const legacyFont = getSavedReaderFont();
+  const raw = readJson<Partial<ReadingAccessibilitySettings> | null>(
+    READING_ACCESSIBILITY_KEY,
+    null,
+  );
+  if (!raw) {
+    return sanitizeReadingAccessibility({ fontFamily: legacyFont }, legacyFont);
+  }
+  return sanitizeReadingAccessibility(raw, legacyFont);
+}
+
+export function saveReadingAccessibility(
+  patch: Partial<ReadingAccessibilitySettings>,
+): ReadingAccessibilitySettings {
+  const current = getSavedReadingAccessibility();
+  const next = sanitizeReadingAccessibility({ ...current, ...patch }, current.fontFamily);
+  writeJson(READING_ACCESSIBILITY_KEY, next);
+  if (patch.fontFamily !== undefined) {
+    writeJson(READER_FONT_KEY, next.fontFamily);
+  }
+  applyReducedMotionToDocument(next.reducedMotion);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(READING_A11Y_CHANGE_EVENT, { detail: next }));
+  }
+  return next;
+}
+
+export function resetReadingAccessibility(): ReadingAccessibilitySettings {
+  const next = { ...DEFAULT_READING_ACCESSIBILITY };
+  writeJson(READING_ACCESSIBILITY_KEY, next);
+  writeJson(READER_FONT_KEY, next.fontFamily);
+  applyReducedMotionToDocument(next.reducedMotion);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(READING_A11Y_CHANGE_EVENT, { detail: next }));
+  }
+  return next;
 }
 
 /* ---------- Optional Text-to-Speech Settings & Resume State ---------- */

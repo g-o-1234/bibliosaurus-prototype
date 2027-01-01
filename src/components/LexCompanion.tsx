@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import {
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Eye,
@@ -17,9 +18,12 @@ import { Lex } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import {
   buildLexGreeting,
+  buildLiteraryStarterPrompt,
   getLexLanguageDirection,
   getLexLanguageName,
+  getLexLiteraryLensOption,
   LEX_LANGUAGE_OPTIONS,
+  LEX_LITERARY_LENSES,
   MAX_LEX_HISTORY_MESSAGES,
   MAX_LEX_MESSAGE_CHARS,
   normalizeLexLanguage,
@@ -27,8 +31,10 @@ import {
   type LexChatResponse,
   type LexChatTurn,
   type LexCompanionContext,
+  type LexLiteraryLens,
   type LexResponseLanguage,
 } from "@/lib/lex-chat";
+import { getVocabulary } from "@/lib/guest-store";
 import {
   applyLearningUpdate,
   buildLexMemoryContextPayload,
@@ -37,6 +43,7 @@ import {
   LEX_STYLE_OPTIONS,
   localLexMemoryAdapter,
   normalizeLexProfileId,
+  recordReadingPosition,
   resolveEffectiveExplanationLevel,
   upsertConversation,
   type LexConversationRecord,
@@ -46,6 +53,7 @@ import {
   type LexMemoryStorageAdapter,
   type LexStoredMessage,
 } from "@/lib/lex-memory";
+import { getCurrentChallengeContextForLex } from "@/lib/reading-challenges";
 import { cn } from "@/lib/utils";
 
 type LexMessage = LexStoredMessage;
@@ -145,6 +153,8 @@ export function LexCompanion({
     undefined,
   );
   const [allowSpoilers, setAllowSpoilers] = useState(false);
+  const [literaryMode, setLiteraryMode] = useState(false);
+  const [literaryLens, setLiteraryLens] = useState<LexLiteraryLens | undefined>(undefined);
   const [panelView, setPanelView] = useState<"chat" | "history">("chat");
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [confirmResetMemory, setConfirmResetMemory] = useState(false);
@@ -350,6 +360,23 @@ export function LexCompanion({
     return undefined;
   }, [open]);
 
+  // Track the student's current book, chapter, and reading position smoothly as they navigate.
+  useEffect(() => {
+    if (!(bookId > 0) || (!pageNumber && !chapterTitle)) return;
+    const updated = recordReadingPosition(learningProfileRef.current, {
+      bookId,
+      bookTitle,
+      chapterTitle,
+      pageNumber,
+      totalPages,
+    });
+    if (updated !== learningProfileRef.current) {
+      learningProfileRef.current = updated;
+      setLearningProfile(updated);
+      memoryAdapter.saveProfile(activeProfileId, updated);
+    }
+  }, [bookId, bookTitle, chapterTitle, pageNumber, totalPages, activeProfileId, memoryAdapter]);
+
   // Keep latest message visible inside the chat log
   useEffect(() => {
     if (!open || panelView !== "chat") return;
@@ -373,7 +400,24 @@ export function LexCompanion({
     setFailedHistory(null);
 
     const ctx = contextRef.current;
-    const memoryPayload = buildLexMemoryContextPayload(learningProfileRef.current, ctx.bookId);
+    const notebookWords = getVocabulary()
+      .filter((v) => !v.bookId || v.bookId === ctx.bookId)
+      .slice(0, 6)
+      .map((v) => v.word);
+    const challengeContext = getCurrentChallengeContextForLex(ctx.profileId);
+    const memoryPayload = {
+      ...buildLexMemoryContextPayload(learningProfileRef.current, ctx.bookId, {
+        currentPageNumber: ctx.pageNumber,
+        currentTotalPages: ctx.totalPages,
+        currentChapterTitle: ctx.chapterTitle,
+        allowSpoilers,
+        notebookWords,
+      }),
+      ...(challengeContext.earnedBadges ? { earnedBadges: challengeContext.earnedBadges } : {}),
+      ...(challengeContext.activeChallenges
+        ? { activeChallenges: challengeContext.activeChallenges }
+        : {}),
+    };
 
     const contextPayload = {
       bookId: ctx.bookId,
@@ -382,6 +426,8 @@ export function LexCompanion({
       ...(ctx.bookLanguage?.trim() ? { bookLanguage: ctx.bookLanguage.trim().slice(0, 24) } : {}),
       responseLanguage: effectiveResponseLang,
       allowSpoilers,
+      ...(literaryMode ? { literaryMode: true } : {}),
+      ...(literaryMode && literaryLens ? { literaryLens } : {}),
       ...(ctx.chapterTitle?.trim() ? { chapterTitle: ctx.chapterTitle.trim().slice(0, 200) } : {}),
       ...(typeof ctx.pageNumber === "number" && ctx.pageNumber > 0
         ? { pageNumber: ctx.pageNumber }
@@ -445,7 +491,7 @@ export function LexCompanion({
         setFallbackLangNotice(null);
       }
 
-      // Update personalized learning memory from server-extracted signals
+      // Update personalized learning memory from server-extracted signals and discussed citations
       const nextProfile = applyLearningUpdate(
         learningProfileRef.current,
         data.learningUpdate ?? {},
@@ -453,6 +499,9 @@ export function LexCompanion({
           bookId: ctx.bookId,
           bookTitle: data.bookTitle ?? ctx.bookTitle,
           chapterTitle: ctx.chapterTitle,
+          pageNumber: ctx.pageNumber,
+          totalPages: ctx.totalPages,
+          citations: data.citations,
         },
       );
       updateProfile(nextProfile);
@@ -592,6 +641,10 @@ export function LexCompanion({
     contextMetaParts.push(`Page ${pageNumber} of ${totalPages}`);
   }
 
+  const currentBookMemory = learningProfile.booksDiscussed.find((b) => b.bookId === bookId);
+  const visibleDiscussedPassages = (currentBookMemory?.discussedPassages ?? [])
+    .filter((p) => allowSpoilers || typeof pageNumber !== "number" || p.pageNumber <= pageNumber)
+    .slice(0, 5);
   const hasSavedMemoryItems =
     learningProfile.struggledVocabulary.length > 0 ||
     learningProfile.understoodConcepts.length > 0 ||
@@ -731,6 +784,29 @@ export function LexCompanion({
 
               <button
                 type="button"
+                aria-pressed={literaryMode}
+                aria-label={
+                  literaryMode
+                    ? "Literary Exploration mode enabled"
+                    : "Enable Literary Exploration mode"
+                }
+                title={
+                  literaryMode
+                    ? "Literary Exploration mode is on — click to switch back to regular chat"
+                    : "Explore characters, themes, symbolism, figurative language, and context"
+                }
+                onClick={() => setLiteraryMode((prev) => !prev)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1 text-[11px] font-medium transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring",
+                  literaryMode ? "text-primary" : "text-muted-foreground",
+                )}
+              >
+                <BookOpen className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span>Explore</span>
+              </button>
+
+              <button
+                type="button"
                 aria-pressed={!allowSpoilers}
                 aria-label={allowSpoilers ? "Allow spoilers enabled" : "Spoiler protection enabled"}
                 title={
@@ -752,6 +828,63 @@ export function LexCompanion({
                 <span>{!allowSpoilers ? "No spoilers" : "Spoilers on"}</span>
               </button>
             </div>
+            {literaryMode && panelView === "chat" && (
+              <div
+                className="space-y-1.5 border-t border-border/50 pt-1.5"
+                role="region"
+                aria-label="Literary Exploration topics"
+              >
+                <div className="flex gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                  {LEX_LITERARY_LENSES.map((lens) => {
+                    const active = literaryLens === lens.id;
+                    return (
+                      <button
+                        key={lens.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() =>
+                          setLiteraryLens((prev) => (prev === lens.id ? undefined : lens.id))
+                        }
+                        className={cn(
+                          "shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground/80 hover:border-primary/50 hover:text-primary",
+                        )}
+                      >
+                        {lens.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                {(() => {
+                  const selectedOpt = getLexLiteraryLensOption(literaryLens);
+                  return (
+                    <div className="flex items-center justify-between gap-2 text-[10px] leading-snug text-muted-foreground">
+                      <span className="truncate">
+                        {selectedOpt
+                          ? `${selectedOpt.label}: ${selectedOpt.description}`
+                          : "Literary mode: evidence first, then clues and your own take."}
+                      </span>
+                      {selectedOpt && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDraft(
+                              buildLiteraryStarterPrompt(selectedOpt.id, chapterTitle, pageNumber),
+                            );
+                            inputRef.current?.focus();
+                          }}
+                          className="shrink-0 font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                        >
+                          Use prompt
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
             {(unsupportedBookLanguage || fallbackLangNotice) && (
               <p className="text-[10px] leading-snug text-muted-foreground">
                 {fallbackLangNotice ??
@@ -846,6 +979,54 @@ export function LexCompanion({
                   </p>
                 ) : (
                   <div className="space-y-2 text-xs leading-snug">
+                    {currentBookMemory?.lastPageNumber && (
+                      <p>
+                        <span className="font-semibold text-foreground">Reading position: </span>
+                        <span className="text-muted-foreground">
+                          {currentBookMemory.lastChapterTitle
+                            ? `${currentBookMemory.lastChapterTitle} · `
+                            : ""}
+                          Page {currentBookMemory.lastPageNumber}
+                          {currentBookMemory.totalPages
+                            ? ` of ${currentBookMemory.totalPages} (${Math.min(
+                                100,
+                                Math.max(
+                                  1,
+                                  Math.round(
+                                    (currentBookMemory.lastPageNumber /
+                                      currentBookMemory.totalPages) *
+                                      100,
+                                  ),
+                                ),
+                              )}%)`
+                            : ""}
+                        </span>
+                      </p>
+                    )}
+                    {visibleDiscussedPassages.length > 0 && (
+                      <div>
+                        <span className="font-semibold text-foreground">Passages discussed: </span>
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {visibleDiscussedPassages.map((p) => (
+                            <button
+                              key={`${p.pageNumber}:${p.label}`}
+                              type="button"
+                              disabled={!onJumpToPage}
+                              onClick={() => {
+                                onJumpToPage?.(p.pageNumber - 1);
+                                setPanelView("chat");
+                              }}
+                              className={cn(
+                                "rounded-md border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-foreground transition-colors",
+                                onJumpToPage && "hover:border-primary/50 hover:text-primary",
+                              )}
+                            >
+                              {p.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     {learningProfile.struggledVocabulary.length > 0 && (
                       <p>
                         <span className="font-semibold text-foreground">Words practiced: </span>
@@ -863,16 +1044,17 @@ export function LexCompanion({
                         <span className="text-muted-foreground">
                           {learningProfile.understoodConcepts
                             .slice(0, 6)
-                            .map((c) => c.concept)
+                            .map((c) => (c.evidenceCount >= 2 ? `${c.concept} ★` : c.concept))
                             .join(", ")}
                         </span>
                       </p>
                     )}
-                    {learningProfile.booksDiscussed.length > 0 && (
+                    {learningProfile.booksDiscussed.some((b) => b.discussionCount > 0) && (
                       <p>
                         <span className="font-semibold text-foreground">Books discussed: </span>
                         <span className="text-muted-foreground">
                           {learningProfile.booksDiscussed
+                            .filter((b) => b.discussionCount > 0)
                             .slice(0, 5)
                             .map((b) =>
                               b.chaptersDiscussed.length > 0
@@ -1117,7 +1299,13 @@ export function LexCompanion({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder="Ask Lex about this chapter…"
+                placeholder={
+                  literaryMode
+                    ? literaryLens
+                      ? `Explore ${getLexLiteraryLensOption(literaryLens)?.shortLabel.toLowerCase() ?? "literature"} with Lex…`
+                      : "Explore this scene with Lex…"
+                    : "Ask Lex about this chapter…"
+                }
                 aria-label="Message Lex"
                 dir={effectiveDir}
                 disabled={isSending}

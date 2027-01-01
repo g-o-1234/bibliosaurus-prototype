@@ -1,5 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { BookMarked, FolderPlus, Heart, Highlighter, Layers, Pencil, Trash2 } from "lucide-react";
+import {
+  BookMarked,
+  FolderPlus,
+  HardDrive,
+  Heart,
+  Highlighter,
+  Layers,
+  Pencil,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { BookCard } from "@/components/BookCard";
@@ -38,6 +47,8 @@ import {
   type FavoriteBook,
   type VocabEntry,
 } from "@/lib/guest-store";
+import { useOfflineBooks } from "@/hooks/use-offline";
+import { formatByteSize } from "@/lib/offline-books";
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/shelf")({
@@ -157,6 +168,8 @@ function Shelf() {
   const [collections, setCollections] = useState<CustomCollection[]>([]);
   const [vocab, setVocab] = useState<VocabEntry[]>([]);
   const [annotations, setAnnotations] = useState<BookAnnotation[]>([]);
+  const { offlineBooks, totalBytes, storageEstimate, removeOffline, pendingSyncCount } =
+    useOfflineBooks();
 
   const [activeTab, setActiveTab] = useState<string>("all");
   const [showNewForm, setShowNewForm] = useState(false);
@@ -413,6 +426,18 @@ function Shelf() {
         >
           Favorites ({favorites.length})
         </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("offline")}
+          className={cn(
+            "shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-bold transition",
+            activeTab === "offline"
+              ? "bg-card text-foreground shadow-xs"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          Saved Offline ({offlineBooks.length})
+        </button>
         {collections.map((c) => (
           <button
             key={c.id}
@@ -538,6 +563,65 @@ function Shelf() {
               <Link to="/explore" className="font-bold text-primary">
                 Browse books
               </Link>
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* Saved Offline Books */}
+      {showSection("offline") && (
+        <section>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-2xl font-semibold">
+              <HardDrive className="h-5 w-5 text-primary" aria-hidden />
+              Saved Offline ({offlineBooks.length})
+            </h2>
+            <div className="text-xs font-semibold text-muted-foreground">
+              Using {formatByteSize(totalBytes)}
+              {storageEstimate
+                ? ` · ${formatByteSize(storageEstimate.available)} free in browser`
+                : ""}
+              {pendingSyncCount > 0
+                ? ` · ${pendingSyncCount} reading update${pendingSyncCount === 1 ? "" : "s"} waiting to sync`
+                : ""}
+            </div>
+          </div>
+          {offlineBooks.length ? (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 xl:grid-cols-6">
+              {offlineBooks.map((b) => (
+                <div key={b.id} className="flex flex-col">
+                  <BookCard
+                    id={b.id}
+                    title={b.title}
+                    authors={b.authors}
+                    subjects={b.subjects}
+                    cover={b.cover}
+                    progress={progressByBookId.get(b.id)}
+                    onFavoriteChange={syncFavorites}
+                  />
+                  <div className="mt-1.5 flex items-center justify-between gap-1 px-1 text-xs">
+                    <span className="font-medium text-muted-foreground">
+                      {formatByteSize(b.byteSize)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void removeOffline(b.id).then(() =>
+                          toast(`Removed “${normalizeTitle(b.title).title}” from offline storage.`),
+                        );
+                      }}
+                      className="rounded-full px-2 py-0.5 font-semibold text-destructive hover:bg-destructive/10"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Open any public-domain book and choose <strong>Save offline</strong> to read it
+              without an internet connection.
             </p>
           )}
         </section>

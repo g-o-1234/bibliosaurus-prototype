@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
 import { LexSays, Logo } from "@/components/brand";
+import { CONSENT_POLICY_VERSION, parentPasswordSchema } from "@/lib/family-validation";
 
 type Search = { mode?: "signin" | "signup" | "forgot" | undefined; redirect?: string | undefined };
 
@@ -76,12 +77,23 @@ function AuthPage() {
           throw new Error("Please confirm a parent or guardian is OK with this account.");
         const nick = nickname.trim();
         if (!nick || nick.length > 30) throw new Error("Pick a nickname up to 30 letters.");
+        const pwCheck = parentPasswordSchema.safeParse(password);
+        if (!pwCheck.success) {
+          throw new Error(
+            pwCheck.error.issues[0]?.message ??
+              "Parent password must be at least 10 characters with letters and numbers.",
+          );
+        }
         const { data, error } = await supabase.auth.signUp({
           email,
           password,
           options: {
-            emailRedirectTo: window.location.origin + "/dashboard",
-            data: { display_name: nick },
+            emailRedirectTo: window.location.origin + "/family",
+            data: {
+              display_name: nick,
+              parent_consent_policy_version: CONSENT_POLICY_VERSION,
+              parent_consent_requested_at: new Date().toISOString(),
+            },
           },
         });
         if (error) throw error;
@@ -179,12 +191,17 @@ function AuthPage() {
                     id="pw"
                     type="password"
                     autoComplete={mode === "signup" ? "new-password" : "current-password"}
-                    minLength={6}
+                    minLength={mode === "signup" ? 10 : 6}
                     className={inputCls}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                   />
+                  {mode === "signup" && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      At least 10 characters, including letters and numbers.
+                    </p>
+                  )}
                 </div>
               )}
               {mode === "signup" && (

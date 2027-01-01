@@ -5,6 +5,7 @@ import { Info, Search, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BookCard, BookGridSkeleton } from "@/components/BookCard";
 import { EmptyState, PageHeader } from "@/components/brand";
+import { RecommendationsSection } from "@/components/RecommendationsSection";
 import {
   authorsOf,
   buildBrowseUrl,
@@ -226,6 +227,12 @@ function Explore() {
           subject, or reading level. The “Children’s” shelf is a gentle place to start.
         </p>
       </div>
+
+      <RecommendationsSection
+        activeLanguage={lang}
+        activeAge={isValidAgeRange(age) ? age : ""}
+        isFilteredBrowse={Boolean(search.q?.trim() || topic)}
+      />
 
       <div className="mt-6">
         {count !== undefined && (

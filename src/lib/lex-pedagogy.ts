@@ -1,4 +1,4 @@
-import type { LexChatTurn } from "./lex-chat";
+import { getLexLiteraryLensOption, type LexChatTurn, type LexLiteraryLens } from "./lex-chat";
 import type {
   LexExplanationLevel,
   LexExplanationStyle,
@@ -273,6 +273,11 @@ export function planLexTutoring(
     preferredLevel?: LexExplanationLevel | undefined;
     adaptedLevel?: LexResolvedLevel | undefined;
     preferredStyle?: LexExplanationStyle | undefined;
+    understoodConcepts?: string[] | undefined;
+    masteredConcepts?: string[] | undefined;
+    resolvedVocabulary?: string[] | undefined;
+    literaryMode?: boolean | undefined;
+    literaryLens?: LexLiteraryLens | undefined;
   },
 ): TutoringPlan {
   const trimmed = lastMessage.trim();
@@ -280,20 +285,78 @@ export function planLexTutoring(
   const lastAssistantMessage =
     [...priorTurns].reverse().find((t) => t.role === "assistant")?.content ?? "";
 
-  const readingStyle = detectReadingStyle(
+  let readingStyle = detectReadingStyle(
     trimmed,
     priorUserMessages,
     opts?.preferredLevel,
     opts?.adaptedLevel,
   );
+  const masteredConcepts = opts?.masteredConcepts ?? [];
+  const understoodConcepts = opts?.understoodConcepts ?? [];
+  const resolvedVocab = opts?.resolvedVocabulary ?? [];
+  const allKnownConcepts = [...new Set([...masteredConcepts, ...understoodConcepts])];
+
+  // When auto-adapting and student has repeatedly demonstrated comprehension, step gently deeper on analysis turns.
+  if (
+    (!opts?.preferredLevel || opts.preferredLevel === "auto") &&
+    readingStyle === "balanced" &&
+    masteredConcepts.length >= 2 &&
+    !STUCK_RE.test(trimmed) &&
+    INTERPRETATION_RE.test(trimmed)
+  ) {
+    readingStyle = "deeper";
+  }
+
   const priorStuckCount = countRecentStuckSignals(priorUserMessages);
   const hasAttempt = isStudentAttemptingAnswer(trimmed, lastAssistantMessage);
+
+  const lowerMsg = trimmed.toLowerCase();
+  const matchedResolvedWord = resolvedVocab.find((w) => {
+    const clean = w.trim().toLowerCase();
+    if (!clean) return false;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`\\b${escaped}\\b`, "i").test(lowerMsg);
+  });
+
+  const calibrationNotes: string[] = [];
+  if (matchedResolvedWord && VOCAB_RE.test(trimmed)) {
+    calibrationNotes.push(
+      `Note: The student already used "${matchedResolvedWord}" correctly before — acknowledge briefly and offer a quick fresh nuance or context link rather than re-teaching the basic definition from scratch.`,
+    );
+  }
+  if (allKnownConcepts.length > 0 && !STUCK_RE.test(trimmed)) {
+    const relevantKnown = allKnownConcepts.filter((c) => {
+      const tokens = c
+        .toLowerCase()
+        .split(/[^a-z]+/)
+        .filter((t) => t.length >= 4);
+      return tokens.some((t) => lowerMsg.includes(t));
+    });
+    if (relevantKnown.length > 0) {
+      calibrationNotes.push(
+        `Do NOT repeat basic textbook explanations of ${relevantKnown.join(", ")} — the student has already demonstrated understanding. Acknowledge their grasp briefly and build one thoughtful step forward using the text.`,
+      );
+    }
+  }
+
+  const literaryLensOpt = opts?.literaryMode
+    ? getLexLiteraryLensOption(opts.literaryLens)
+    : undefined;
+  if (opts?.literaryMode) {
+    calibrationNotes.push(
+      `Literary Exploration mode is ON${literaryLensOpt ? ` (focus: ${literaryLensOpt.label})` : ""}. Ground your response in the actual chapter/page, clearly distinguish what the text literally states (evidence) from interpretation or historical/cultural background, keep explanations approachable for the student's level without assuming age, and offer a hint plus one thoughtful guiding question before giving a complete explanation unless the student explicitly asked for a direct answer or is still stuck after hints.`,
+    );
+  }
 
   const finalize = (
     plan: Omit<TutoringPlan, "toneContext" | "responseDepth">,
     depthOverride?: ResponseDepth,
   ): TutoringPlan => ({
     ...plan,
+    turnGuidance:
+      calibrationNotes.length > 0
+        ? `${plan.turnGuidance}\n${calibrationNotes.join(" ")}`
+        : plan.turnGuidance,
     toneContext: detectToneContext(trimmed, plan.intent),
     responseDepth: depthOverride ?? detectResponseDepth(trimmed, plan.intent, readingStyle),
   });
@@ -499,6 +562,39 @@ export function buildLexPersonalityLines(
   ];
 }
 
+/**
+ * Generates focused, spoiler-respecting system guidance for the optional
+ * Literary Exploration mode inside Lex.
+ */
+export function buildLiteraryExplorationLines(lens?: LexLiteraryLens | undefined): string[] {
+  const focusNote =
+    lens === "character"
+      ? "Focus lens: Character development — look closely at a character's words, actions, choices, feelings, and signs of growth or change up to the student's current page."
+      : lens === "theme"
+        ? "Focus lens: Themes and symbolism — notice recurring ideas, objects, or contrasts and invite the student to weigh what they might represent."
+        : lens === "conflict"
+          ? "Focus lens: Conflict and plot structure — examine the tension, problem, obstacle, or turning point in this section and how choices shape what follows (without spoiling later chapters)."
+          : lens === "figurative"
+            ? "Focus lens: Figurative language — spotlight a real simile, metaphor, personification, or vivid image verbatim from the passages and unpack how it creates meaning or mood."
+            : lens === "purpose"
+              ? "Focus lens: Author's purpose — explore why the author might have made a specific choice (detail, humor, pacing, word choice) while noting that authorial intent is interpretive."
+              : lens === "perspective"
+                ? "Focus lens: Narrative perspective — notice who tells the story, what they emphasize or leave out, and how that point of view shapes what the reader feels."
+                : lens === "context"
+                  ? "Focus lens: Historical and cultural context — briefly share accurate, student-friendly background about the era, setting, or customs, clearly marking it as context outside the text itself, and admit uncertainty if a detail isn't verified."
+                  : "General literary exploration — follow whichever literary element fits the student's question (character development, themes/symbolism, conflict/plot, figurative language, author's purpose, narrative perspective, or historical/cultural context).";
+
+  return [
+    "OPTIONAL LITERARY EXPLORATION MODE IS ACTIVE:",
+    focusNote,
+    "- Separate evidence from interpretation clearly using natural labels or phrasing: (1) Text clue / Evidence (what the passage literally shows, citing chapter and page), (2) Interpretation (one possible reading — invite the student's own view!), and (3) Context (when sharing historical or cultural background from outside the text).",
+    "- Guide before telling: on a first question, offer a concrete clue/hint and one inviting open-ended question so the student can form their own interpretation BEFORE giving a full explanation.",
+    "- If the student shares their own interpretation, engage thoughtfully with their exact reasoning and show which textual detail supports or complicates it (remember: books can hold multiple thoughtful interpretations!).",
+    "- Never assume abilities from age alone; keep language clear, lively, and tailored to the student's chosen/adapted explanation level.",
+    "- Keep spoiler protection strict: NEVER mention later developments, endings, or full-book arcs beyond the student's current page without permission.",
+  ];
+}
+
 const STOP_VOCAB_TERMS = new Set([
   "that",
   "this",
@@ -582,6 +678,22 @@ function extractUnderstoodConcepts(
   }
   if (/\b(?:seems?|probably|might mean|shows that|notice)\b/.test(message.toLowerCase())) {
     concepts.add("Text inference");
+  }
+  if (/\b(?:narrator|point of view|perspective|first person|third person)\b/.test(combined)) {
+    concepts.add("Point of view");
+  }
+  if (
+    /\b(?:changed|grew|growth|learned to|character arc|different from the beginning)\b/.test(
+      message.toLowerCase(),
+    )
+  ) {
+    concepts.add("Character growth");
+  }
+  if (/\b(?:conflict|problem|struggle|challenge|tension)\b/.test(combined)) {
+    concepts.add("Conflict & stakes");
+  }
+  if (/\b(?:setting|atmosphere|mood|place|time period)\b/.test(combined)) {
+    concepts.add("Setting & mood");
   }
 
   return Array.from(concepts).slice(0, 2);

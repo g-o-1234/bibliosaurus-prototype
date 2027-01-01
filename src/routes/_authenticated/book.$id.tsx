@@ -7,9 +7,12 @@ import {
   Check,
   Download,
   FolderPlus,
+  HardDrive,
   Heart,
   Languages,
+  Loader2,
   Trash2,
+  WifiOff,
 } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -18,6 +21,8 @@ import { BookInfoContent } from "@/components/BookInfoContent";
 import { loadClientBookText } from "@/lib/book-text-client";
 import { normalizeTitle } from "@/lib/book-display";
 import { classifyBookReadingLevel } from "@/lib/reading-level";
+import { checkOfflineEligibility, formatByteSize } from "@/lib/offline-books";
+import { useOfflineBooks, useOnlineStatus } from "@/hooks/use-offline";
 import {
   addBookToCollection,
   createCollection,
@@ -83,6 +88,8 @@ function BookDetail() {
   const [collections, setCollections] = useState<CustomCollection[]>([]);
   const [newColName, setNewColName] = useState("");
   const [showNewCol, setShowNewCol] = useState(false);
+  const isOnline = useOnlineStatus();
+  const { offlineBooks, savingBookId, isOffline, saveOffline, removeOffline } = useOfflineBooks();
 
   useEffect(() => {
     setFavorited(isFavoriteBook(bookId));
@@ -117,6 +124,40 @@ function BookDetail() {
   const prog = progress?.find((p) => p.book_id === b.id);
   const fmt = readableFormat(b);
   const readingLevel = classifyBookReadingLevel(b);
+  const savedOfflineRecord = offlineBooks.find((item) => item.id === b.id);
+  const bookSavedOffline = isOffline(b.id);
+  const offlineEligibility = checkOfflineEligibility(b, {
+    hasText: textInfoQuery.data?.ok ?? undefined,
+    licenseSummary: textInfoQuery.data?.ok ? textInfoQuery.data.info.licenseSummary : undefined,
+  });
+
+  async function handleToggleOffline() {
+    if (bookSavedOffline) {
+      await removeOffline(b.id);
+      toast("Removed from offline reading.");
+      return;
+    }
+    if (!offlineEligibility.allowed) {
+      toast.error(offlineEligibility.reason);
+      return;
+    }
+    try {
+      const loaded = textInfoQuery.data?.ok ? textInfoQuery.data : await loadClientBookText(b.id);
+      if (!loaded.ok) {
+        toast.error(loaded.error || "Book text is not available for offline reading.");
+        return;
+      }
+      const saved = await saveOffline(b, {
+        text: loaded.text,
+        format: loaded.format,
+        source: loaded.source,
+        info: loaded.info,
+      });
+      toast.success(`Saved for offline reading (${formatByteSize(saved.byteSize)}).`);
+    } catch (err) {
+      toast.error((err as Error).message || "Could not save book offline.");
+    }
+  }
 
   async function shelve(status: "want" | "saved" | "reading" | "completed") {
     try {
@@ -229,6 +270,18 @@ function BookDetail() {
                 {Math.round(Number(prog.percent))}% read
               </span>
             )}
+            {bookSavedOffline && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-sage/70 px-3 py-1 font-semibold text-secondary-foreground">
+                <HardDrive className="h-4 w-4" aria-hidden />
+                Saved offline
+                {savedOfflineRecord ? ` · ${formatByteSize(savedOfflineRecord.byteSize)}` : ""}
+              </span>
+            )}
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-amber-200 px-3 py-1 font-semibold text-amber-950">
+                <WifiOff className="h-4 w-4" aria-hidden /> Offline
+              </span>
+            )}
           </div>
 
           <div className="mt-6 flex flex-wrap gap-3">
@@ -245,6 +298,35 @@ function BookDetail() {
                 Sorry — this book has no format Bibliosaurus can display yet.
               </p>
             )}
+            <button
+              type="button"
+              disabled={savingBookId === b.id || (!bookSavedOffline && !offlineEligibility.allowed)}
+              title={
+                !bookSavedOffline && !offlineEligibility.allowed
+                  ? offlineEligibility.reason
+                  : undefined
+              }
+              onClick={() => void handleToggleOffline()}
+              className={`inline-flex items-center gap-2 rounded-full border-2 px-4 py-3 font-bold transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                bookSavedOffline
+                  ? "border-primary bg-sage/40 text-foreground hover:border-destructive hover:text-destructive"
+                  : "border-border bg-card hover:border-primary"
+              }`}
+            >
+              {savingBookId === b.id ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> Saving offline…
+                </>
+              ) : bookSavedOffline ? (
+                <>
+                  <HardDrive className="h-4 w-4" aria-hidden /> Remove offline
+                </>
+              ) : (
+                <>
+                  <Download className="h-4 w-4" aria-hidden /> Save offline
+                </>
+              )}
+            </button>
             <button
               type="button"
               aria-pressed={favorited}
@@ -309,6 +391,9 @@ function BookDetail() {
               </button>
             )}
           </div>
+          {!bookSavedOffline && !offlineEligibility.allowed && (
+            <p className="mt-2 text-xs text-muted-foreground">{offlineEligibility.reason}</p>
+          )}
           {entry && (
             <p className="mt-2 inline-flex items-center gap-1 text-sm text-muted-foreground">
               <Check className="h-4 w-4" /> On your shelf:{" "}

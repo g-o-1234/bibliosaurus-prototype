@@ -210,6 +210,101 @@ export type LexChatTurn = {
   content: string;
 };
 
+export const LEX_LITERARY_LENS_IDS = [
+  "character",
+  "theme",
+  "conflict",
+  "figurative",
+  "purpose",
+  "perspective",
+  "context",
+] as const;
+
+export type LexLiteraryLens = (typeof LEX_LITERARY_LENS_IDS)[number];
+
+export type LexLiteraryLensOption = {
+  id: LexLiteraryLens;
+  label: string;
+  shortLabel: string;
+  description: string;
+  starterPrompt: string;
+};
+
+export const LEX_LITERARY_LENSES: LexLiteraryLensOption[] = [
+  {
+    id: "character",
+    label: "Character development",
+    shortLabel: "Characters",
+    description: "How a character acts, feels, or begins to change.",
+    starterPrompt: "How is a character acting or changing in this part of the book?",
+  },
+  {
+    id: "theme",
+    label: "Themes and symbolism",
+    shortLabel: "Themes",
+    description: "Big ideas, patterns, or objects that stand for something deeper.",
+    starterPrompt: "What theme or symbol stands out in this chapter, and what clues point to it?",
+  },
+  {
+    id: "conflict",
+    label: "Conflict and plot structure",
+    shortLabel: "Conflict",
+    description: "Problems, choices, and turning points moving the story forward.",
+    starterPrompt: "What main problem or turning point is happening here?",
+  },
+  {
+    id: "figurative",
+    label: "Figurative language",
+    shortLabel: "Language",
+    description: "Similes, metaphors, imagery, and playful or vivid wording.",
+    starterPrompt: "Can we look at a vivid phrase, simile, or metaphor on this page?",
+  },
+  {
+    id: "purpose",
+    label: "Author's purpose",
+    shortLabel: "Purpose",
+    description: "Why the author may have chosen this scene, tone, or detail.",
+    starterPrompt: "Why might the author have written this moment the way they did?",
+  },
+  {
+    id: "perspective",
+    label: "Narrative perspective",
+    shortLabel: "Perspective",
+    description: "Who tells the story and how that shapes what we know.",
+    starterPrompt: "How does the narrator's point of view affect what we notice here?",
+  },
+  {
+    id: "context",
+    label: "Historical and cultural context",
+    shortLabel: "Context",
+    description: "The time period, customs, and real-world background behind the book.",
+    starterPrompt: "What historical or cultural context helps explain this part of the story?",
+  },
+];
+
+export function getLexLiteraryLensOption(
+  id?: LexLiteraryLens | undefined,
+): LexLiteraryLensOption | undefined {
+  if (!id) return undefined;
+  return LEX_LITERARY_LENSES.find((lens) => lens.id === id);
+}
+
+export function buildLiteraryStarterPrompt(
+  lens: LexLiteraryLens,
+  chapterTitle?: string | undefined,
+  pageNumber?: number | undefined,
+): string {
+  const opt = getLexLiteraryLensOption(lens);
+  if (!opt) return "";
+  const where = chapterTitle?.trim()
+    ? `in ${chapterTitle.trim()}${pageNumber ? ` (page ${pageNumber})` : ""}`
+    : pageNumber
+      ? `on page ${pageNumber}`
+      : "";
+  if (!where) return opt.starterPrompt;
+  return `${opt.starterPrompt.replace(/\?$/, "")} ${where}?`;
+}
+
 export type LexChatRequest = {
   messages: LexChatTurn[];
   context?: {
@@ -219,6 +314,8 @@ export type LexChatRequest = {
     bookLanguage?: string | undefined;
     responseLanguage?: string | undefined;
     allowSpoilers?: boolean | undefined;
+    literaryMode?: boolean | undefined;
+    literaryLens?: LexLiteraryLens | undefined;
     chapterTitle?: string | undefined;
     pageNumber?: number | undefined;
     totalPages?: number | undefined;

@@ -13,62 +13,75 @@ import {
   Columns2,
   Eye,
   EyeOff,
+  HardDrive,
   HelpCircle,
   Highlighter,
   Info,
   Languages,
   List,
   Loader2,
-  Moon,
   NotebookPen,
   Pause,
   Play,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Square,
   StickyNote,
-  Sun,
   Trash2,
-  Type,
   Volume2,
+  WifiOff,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { accountClient as supabase } from "@/lib/account-client";
 import { BookInfoContent } from "@/components/BookInfoContent";
 import { LexCompanion } from "@/components/LexCompanion";
+import { ReadingAccessibilityPanel } from "@/components/ReadingAccessibilityPanel";
 import { clearCachedBookText, loadClientBookText } from "@/lib/book-text-client";
 import { paginate } from "@/lib/paginate";
 import { authorsOf, coverOf, fetchBook, primaryGenre } from "@/lib/gutendex";
 import { celebrate, rpc, setShelf, useProfile, useRefreshMe, useRules } from "@/hooks/use-data";
+import { useOfflineBooks, useOfflineSyncBootstrap, useOnlineStatus } from "@/hooks/use-offline";
+import {
+  checkOfflineEligibility,
+  formatByteSize,
+  getLocalReadingPosition,
+  markReadingPositionSynced,
+  saveLocalReadingPosition,
+} from "@/lib/offline-books";
 import { EmptyState, Spinner } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import { normalizeTitle } from "@/lib/book-display";
 import { isHeading, plainText, toSegments } from "@/lib/text-format";
 import { type ChineseScript, containsChinese, convertChineseText } from "@/lib/chinese-convert";
 import {
+  applyReducedMotionToDocument,
   createBookAnnotation,
+  DEFAULT_READING_ACCESSIBILITY,
   deleteBookAnnotation,
   getBookAnnotations,
   getQuizHistory,
   getSavedBilingualSettings,
   getSavedChineseScript,
-  getSavedReaderFont,
+  getSavedReadingAccessibility,
   getSavedTtsSettings,
   getTtsResumePosition,
   hasSavedVocabWord,
   markBookChaptersCompleted,
+  READING_A11Y_CHANGE_EVENT,
   recordChapterRead,
+  resetReadingAccessibility,
   saveBilingualSettings,
   saveChineseScript,
   saveQuizAttempt,
-  saveReaderFont,
+  saveReadingAccessibility,
   saveTtsResumePosition,
   saveTtsSettings,
   saveVocabularyWord,
   updateBookAnnotation,
-  type ReaderFontOption,
+  type ReadingAccessibilitySettings,
   type TtsResumePosition,
 } from "@/lib/guest-store";
 import {
@@ -125,9 +138,12 @@ export const Route = createFileRoute("/_authenticated/read/$id")({
 });
 
 function mapBookLangToLex(langs?: string[]): string {
-  const first = (langs?.[0] ?? "en").toLowerCase();
-  if (first === "zh") return "zh-CN";
-  if (["en", "es", "fr", "de", "it", "pt", "ja"].includes(first)) return first;
+  const first = (langs?.[0] ?? "en").toLowerCase().replace(/_/g, "-");
+  if (first === "zh-tw" || first === "zh-hk" || first.startsWith("zh-hant")) return "zh-TW";
+  if (first === "zh" || first.startsWith("zh-hans") || first === "zh-cn") return "zh-CN";
+  if (["en", "es", "fr", "de", "it", "pt", "ja", "ko", "ar", "hi", "ru"].includes(first)) {
+    return first;
+  }
   return "en";
 }
 
@@ -246,17 +262,63 @@ function Reader() {
   const { data: rules } = useRules();
   const { data: profile } = useProfile();
   const refresh = useRefreshMe();
+  const isOnline = useOnlineStatus();
+  const { savingBookId, isOffline, saveOffline, removeOffline } = useOfflineBooks();
+  useOfflineSyncBootstrap(refresh);
   const [page, setPage] = useState<number | null>(null);
-  const [font, setFont] = useState(20);
-  const [width, setWidth] = useState(680);
-  const [lh, setLh] = useState(1.7);
-  const [theme, setTheme] = useState<"light" | "sepia" | "dark">("light");
+  const [readingA11y, setReadingA11y] = useState<ReadingAccessibilitySettings>(
+    DEFAULT_READING_ACCESSIBILITY,
+  );
+  const [a11yOpen, setA11yOpen] = useState(false);
+  const a11yTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [zhScript, setZhScript] = useState<ChineseScript>("original");
-  const [readerFont, setReaderFont] = useState<ReaderFontOption>("default");
+
+  const font = readingA11y.fontSize;
+  const width = readingA11y.textWidth;
+  const marginPx = readingA11y.marginPx;
+  const lh = readingA11y.lineSpacing;
+  const theme = readingA11y.theme;
+  const readerFont = readingA11y.fontFamily;
+  const reducedMotion = readingA11y.reducedMotion;
+  const highlightCurrentSentence = readingA11y.highlightCurrentSentence;
+
+  const updateReadingA11y = (patch: Partial<ReadingAccessibilitySettings>) => {
+    const next = saveReadingAccessibility(patch);
+    setReadingA11y(next);
+  };
+
+  const handleResetReadingA11y = () => {
+    const next = resetReadingAccessibility();
+    setReadingA11y(next);
+    toast.success("Reading accessibility settings reset to defaults.");
+  };
 
   useEffect(() => {
     setZhScript(getSavedChineseScript());
-    setReaderFont(getSavedReaderFont());
+    const savedA11y = getSavedReadingAccessibility();
+    setReadingA11y(savedA11y);
+    applyReducedMotionToDocument(savedA11y.reducedMotion);
+
+    const onA11yChange = (e: Event) => {
+      const detail = (e as CustomEvent<ReadingAccessibilitySettings>).detail;
+      if (detail) setReadingA11y(detail);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === "bibliosaurus:reading-accessibility:v1" ||
+        e.key === "bibliosaurus:reader-font:v1"
+      ) {
+        const refreshed = getSavedReadingAccessibility();
+        setReadingA11y(refreshed);
+        applyReducedMotionToDocument(refreshed.reducedMotion);
+      }
+    };
+    window.addEventListener(READING_A11Y_CHANGE_EVENT, onA11yChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(READING_A11Y_CHANGE_EVENT, onA11yChange);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   const isChineseBook = useMemo(() => {
@@ -398,20 +460,34 @@ function Reader() {
   }>({ id: null, active: 0, pages: new Set(), lastAct: Date.now() });
   const [activeSec, setActiveSec] = useState(0);
 
-  // Resume position (or jump to explicit ?page= search param when opening a saved annotation)
+  // Resume position (prefer explicit ?page= search param, then newest of local offline & remote progress)
   useEffect(() => {
     if (!paged || page !== null) return;
     if (search.page !== undefined) {
       setPage(Math.max(0, Math.min(search.page, paged.pages.length - 1)));
       return;
     }
+    const localPos = getLocalReadingPosition(bookId);
+    if (!isOnline) {
+      setPage(Math.min(localPos?.page ?? 0, paged.pages.length - 1));
+      return;
+    }
     supabase
       .from("reading_progress")
-      .select("page")
+      .select("page, last_read_at")
       .eq("book_id", bookId)
       .maybeSingle()
-      .then(({ data }) => setPage(Math.min(data?.page ?? 0, paged.pages.length - 1)));
-  }, [paged, page, bookId, search.page]);
+      .then(({ data }) => {
+        const remoteMs = data?.last_read_at ? Date.parse(data.last_read_at) : 0;
+        const localMs = localPos?.last_read_at ? Date.parse(localPos.last_read_at) : 0;
+        const chosenPage =
+          localPos && localMs > remoteMs ? localPos.page : (data?.page ?? localPos?.page ?? 0);
+        setPage(Math.min(Math.max(0, chosenPage), paged.pages.length - 1));
+      })
+      .catch(() => {
+        setPage(Math.min(localPos?.page ?? 0, paged.pages.length - 1));
+      });
+  }, [paged, page, bookId, search.page, isOnline]);
 
   // Start session, mark as reading
   useEffect(() => {
@@ -484,29 +560,50 @@ function Reader() {
       }).catch(() => null);
   }
 
-  // Save progress
+  // Save progress locally immediately (for offline continuity) and sync when online
   useEffect(() => {
     if (page === null || !paged || !meta.data) return;
     session.current.pages.add(page);
     session.current.lastAct = Date.now();
     const total = paged.pages.length;
+    const nowIso = new Date().toISOString();
+    const progressPayload = {
+      bookId,
+      title: meta.data.title.slice(0, 300),
+      authors: authorsOf(meta.data),
+      cover_url: coverOf(meta.data),
+      page,
+      total_pages: total,
+      percent: Math.min(100, ((page + 1) / total) * 100),
+      last_read_at: nowIso,
+    };
+    saveLocalReadingPosition(progressPayload, true);
+
     const t = setTimeout(async () => {
-      const { data: u } = await supabase.auth.getUser();
-      if (!u.user) return;
-      await supabase.from("reading_progress").upsert(
-        {
-          user_id: u.user.id,
-          book_id: bookId,
-          title: meta.data.title.slice(0, 300),
-          authors: authorsOf(meta.data),
-          cover_url: coverOf(meta.data),
-          page,
-          total_pages: total,
-          percent: Math.min(100, ((page + 1) / total) * 100),
-          last_read_at: new Date().toISOString(),
-        },
-        { onConflict: "user_id,book_id" },
-      );
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      try {
+        const { data: u } = await supabase.auth.getUser();
+        if (!u.user) return;
+        const { error } = await supabase.from("reading_progress").upsert(
+          {
+            user_id: u.user.id,
+            book_id: progressPayload.bookId,
+            title: progressPayload.title,
+            authors: progressPayload.authors,
+            cover_url: progressPayload.cover_url,
+            page: progressPayload.page,
+            total_pages: progressPayload.total_pages,
+            percent: progressPayload.percent,
+            last_read_at: progressPayload.last_read_at,
+          },
+          { onConflict: "user_id,book_id" },
+        );
+        if (!error) {
+          markReadingPositionSynced(progressPayload.bookId, progressPayload.last_read_at);
+        }
+      } catch {
+        // Keep queued in localStorage for automatic sync upon reconnect
+      }
     }, 600);
     if (!scrollToAnnotationId) {
       window.scrollTo({ top: 0 });
@@ -523,12 +620,12 @@ function Reader() {
         `[data-annotation-id="${targetId}"]`,
       );
       if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
       }
       setScrollToAnnotationId(null);
     }, 80);
     return () => clearTimeout(timer);
-  }, [scrollToAnnotationId, page]);
+  }, [scrollToAnnotationId, page, reducedMotion]);
 
   // Clear pending selection when changing page or pressing Escape
   useEffect(() => {
@@ -547,6 +644,7 @@ function Reader() {
         setPendingSelection(null);
         setActiveAnnotation(null);
         setNotesOpen(false);
+        setA11yOpen(false);
         setLexCompanionOpen(false);
       }
     };
@@ -557,6 +655,37 @@ function Reader() {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
+
+  // Keyboard page navigation (only when no modal, form field, or slider has focus)
+  useEffect(() => {
+    if (!paged || page === null) return;
+    const totalPages = paged.pages.length;
+    const onPageKey = (e: KeyboardEvent) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (a11yOpen || notesOpen || infoOpen || quizOpen || lexCompanionOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return;
+      }
+      if (e.key === "ArrowLeft" && page > 0) {
+        e.preventDefault();
+        setPage(page - 1);
+      } else if (e.key === "ArrowRight" && page < totalPages - 1) {
+        e.preventDefault();
+        setPage(page + 1);
+      }
+    };
+    window.addEventListener("keydown", onPageKey);
+    return () => window.removeEventListener("keydown", onPageKey);
+  }, [paged, page, a11yOpen, notesOpen, infoOpen, quizOpen, lexCompanionOpen]);
 
   async function bookmark() {
     const { data: u } = await supabase.auth.getUser();
@@ -630,6 +759,9 @@ function Reader() {
 
   function handleSaveVocab() {
     if (!selectedWord || !lexResult?.ok) return;
+    const bookLang = selectedWord.isChineseChar ? "zh-CN" : mapBookLangToLex(meta.data?.languages);
+    const isEnglish =
+      !selectedWord.isChineseChar && /^[a-z'’-]+$/i.test(selectedWord.word) && bookLang === "en";
     const defText =
       lexResult.definition?.definition ?? lexResult.translation ?? "Saved from reading";
     saveVocabularyWord({
@@ -638,9 +770,14 @@ function Reader() {
       pos: lexResult.definition?.pos,
       pronunciation: lexResult.definition?.pronunciation,
       example: lexResult.definition?.example ?? selectedWord.contextSentence,
+      passage: selectedWord.contextSentence,
       translation: lexResult.translation,
+      sourceLang: isEnglish ? "en" : bookLang,
+      targetLang: isEnglish ? "en" : "en",
       bookId,
       bookTitle: meta.data ? normalizeTitle(meta.data.title).fullTitle : undefined,
+      chapterTitle: activeChapter?.chapterTitle,
+      pageNumber: page !== null ? page + 1 : undefined,
     });
     setWordSaved(true);
     toast.success(
@@ -845,7 +982,7 @@ function Reader() {
   }, [paged, page, zhScript]);
 
   const activeSpeechSentence =
-    ttsStatus === "playing" || ttsStatus === "paused"
+    highlightCurrentSentence && (ttsStatus === "playing" || ttsStatus === "paused")
       ? (pageSentences[ttsSentenceIdx] ?? null)
       : null;
 
@@ -963,13 +1100,13 @@ function Reader() {
 
   // Keep synchronized highlighted sentence comfortably in view while playing
   useEffect(() => {
-    if (ttsStatus !== "playing") return;
+    if (ttsStatus !== "playing" || !highlightCurrentSentence) return;
     const timer = setTimeout(() => {
       const el = articleRef.current?.querySelector<HTMLElement>('[data-tts-active="true"]');
-      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      el?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
     }, 40);
     return () => clearTimeout(timer);
-  }, [ttsStatus, ttsSentenceIdx, page]);
+  }, [ttsStatus, ttsSentenceIdx, page, highlightCurrentSentence, reducedMotion]);
 
   // Bilingual reading derived values & translation fetching
   const bilingualSourceLang = useMemo(
@@ -1296,7 +1433,17 @@ function Reader() {
   }
 
   return (
-    <div className={`min-h-screen bg-reader-bg text-reader-fg reader-${theme}`}>
+    <div
+      data-reader-theme={theme}
+      data-reduced-motion={reducedMotion ? "true" : undefined}
+      className={cn("min-h-screen bg-reader-bg text-reader-fg", `reader-${theme}`)}
+    >
+      <a
+        href="#reader-book-text"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-full focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-bold focus:text-primary-foreground"
+      >
+        Skip to book text
+      </a>
       <header className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-b border-border/40 bg-reader-bg/95 px-3 py-2 backdrop-blur">
         <Link
           to="/shelf"
@@ -1370,59 +1517,22 @@ function Reader() {
             </>
           )}
         </button>
-        <label className="inline-flex items-center gap-1 text-sm">
-          <Type className="h-4 w-4" />
-          <input
-            aria-label="Font size"
-            type="range"
-            min={15}
-            max={30}
-            value={font}
-            onChange={(e) => setFont(+e.target.value)}
-            className="w-20"
-          />
-        </label>
-        <select
-          aria-label="Reading width"
-          value={width}
-          onChange={(e) => setWidth(+e.target.value)}
-          className="rounded-full bg-transparent text-sm"
-        >
-          <option value={560}>Narrow</option>
-          <option value={680}>Medium</option>
-          <option value={860}>Wide</option>
-        </select>
-        <select
-          aria-label="Line spacing"
-          value={lh}
-          onChange={(e) => setLh(+e.target.value)}
-          className="rounded-full bg-transparent text-sm"
-        >
-          <option value={1.4}>Tight</option>
-          <option value={1.7}>Comfy</option>
-          <option value={2.1}>Airy</option>
-        </select>
-        <select
-          aria-label="Reading font"
-          value={readerFont}
-          onChange={(e) => {
-            const next = e.target.value === "opendyslexic" ? "opendyslexic" : "default";
-            setReaderFont(next);
-            saveReaderFont(next);
-          }}
-          className="rounded-full bg-transparent text-sm font-medium"
-        >
-          <option value="default">Default font</option>
-          <option value="opendyslexic">OpenDyslexic</option>
-        </select>
         <button
-          aria-label="Change theme"
-          onClick={() =>
-            setTheme(theme === "light" ? "sepia" : theme === "sepia" ? "dark" : "light")
-          }
-          className="rounded-full p-2 hover:opacity-70"
+          ref={a11yTriggerRef}
+          type="button"
+          aria-haspopup="dialog"
+          aria-expanded={a11yOpen}
+          aria-label="Reading accessibility settings"
+          onClick={() => setA11yOpen(true)}
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-bold transition",
+            a11yOpen
+              ? "border-primary bg-primary text-primary-foreground"
+              : "border-current/25 hover:bg-foreground/10",
+          )}
         >
-          {theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+          <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden />
+          Accessibility
         </button>
         <button
           type="button"
@@ -1468,6 +1578,57 @@ function Reader() {
           <Highlighter className="h-3.5 w-3.5" aria-hidden />
           Notes ({annotations.length})
         </button>
+        {meta.data &&
+          text.data?.ok &&
+          (() => {
+            const savedOffline = isOffline(bookId);
+            const eligibility = checkOfflineEligibility(meta.data, {
+              hasText: true,
+              licenseSummary: text.data.info.licenseSummary,
+            });
+            return (
+              <button
+                type="button"
+                disabled={savingBookId === bookId || (!savedOffline && !eligibility.allowed)}
+                title={
+                  savedOffline
+                    ? "Saved offline — click to remove offline copy"
+                    : eligibility.allowed
+                      ? "Save this book for offline reading"
+                      : eligibility.reason
+                }
+                aria-label={savedOffline ? "Remove offline copy" : "Save book for offline reading"}
+                onClick={async () => {
+                  if (savedOffline) {
+                    await removeOffline(bookId);
+                    toast("Removed offline copy.");
+                    return;
+                  }
+                  if (!meta.data || !text.data?.ok) return;
+                  try {
+                    const saved = await saveOffline(meta.data, {
+                      text: text.data.text,
+                      format: text.data.format,
+                      source: text.data.source,
+                      info: text.data.info,
+                    });
+                    toast.success(`Saved offline (${formatByteSize(saved.byteSize)}).`);
+                  } catch (err) {
+                    toast.error((err as Error).message || "Could not save book offline.");
+                  }
+                }}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-45",
+                  savedOffline
+                    ? "border-primary bg-primary/15 text-primary hover:bg-primary/25"
+                    : "border-current/25 hover:bg-foreground/10",
+                )}
+              >
+                <HardDrive className="h-3.5 w-3.5" aria-hidden />
+                {savingBookId === bookId ? "Saving…" : savedOffline ? "Saved offline" : "Offline"}
+              </button>
+            );
+          })()}
         <button
           aria-label="Bookmark this page"
           onClick={bookmark}
@@ -1476,6 +1637,18 @@ function Reader() {
           <Bookmark className="h-5 w-5" />
         </button>
       </header>
+
+      {!isOnline && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-amber-300 bg-amber-100 px-4 py-1.5 text-center text-xs font-semibold text-amber-950"
+        >
+          <WifiOff className="mr-1.5 inline h-3.5 w-3.5" aria-hidden />
+          You&apos;re offline — your reading position, highlights, and notes are saved locally and
+          will sync when you reconnect.
+        </div>
+      )}
 
       {ttsOpen && (
         <section
@@ -1607,6 +1780,16 @@ function Reader() {
                   }}
                 />
                 Auto-turn page
+              </label>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                <input
+                  type="checkbox"
+                  checked={highlightCurrentSentence}
+                  onChange={(e) =>
+                    updateReadingA11y({ highlightCurrentSentence: e.target.checked })
+                  }
+                />
+                Highlight sentence
               </label>
               <button
                 type="button"
@@ -1750,9 +1933,13 @@ function Reader() {
         </section>
       )}
 
-      <div className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 px-5 pt-4 text-xs text-reader-muted">
+      <div
+        className="mx-auto flex flex-wrap items-center justify-between gap-2 pt-4 text-xs text-reader-muted"
+        style={{ maxWidth: width, paddingLeft: marginPx, paddingRight: marginPx }}
+      >
         <span>
-          Tip: Tap a word for Lex, select a passage to highlight, or toggle Bilingual / Read aloud.
+          Tip: Tap a word for Lex, select a passage to highlight, or open Accessibility to adjust
+          your view.
         </span>
         <Link to="/lex" className="shrink-0 font-semibold text-primary hover:underline">
           Vocabulary Notebook →
@@ -1761,8 +1948,12 @@ function Reader() {
 
       {bilingualOpen && bilingualLayout === "side-by-side" && !bilingualHideTranslations && (
         <div
-          className="mx-auto hidden grid-cols-2 gap-8 px-5 pt-4 text-xs font-bold uppercase tracking-wide text-reader-muted md:grid"
-          style={{ maxWidth: Math.min(1160, Math.round(width * 1.65)) }}
+          className="mx-auto hidden grid-cols-2 gap-8 pt-4 text-xs font-bold uppercase tracking-wide text-reader-muted md:grid"
+          style={{
+            maxWidth: Math.min(1160, Math.round(width * 1.65)),
+            paddingLeft: marginPx,
+            paddingRight: marginPx,
+          }}
         >
           <div>Original · {getBilingualLanguageLabel(bilingualSourceLang)}</div>
           <div className="border-l-2 border-primary/25 pl-4">
@@ -1772,16 +1963,20 @@ function Reader() {
       )}
 
       <article
+        id="reader-book-text"
+        tabIndex={-1}
+        aria-label="Book text"
         ref={articleRef}
         onMouseUp={() => setTimeout(handleCaptureSelection, 10)}
         onTouchEnd={() => setTimeout(handleCaptureSelection, 80)}
         onKeyUp={handleCaptureSelection}
         data-reader-font={readerFont}
+        data-reader-theme={theme}
         data-bilingual-mode={
           bilingualOpen ? (bilingualHideTranslations ? "hidden" : bilingualLayout) : "off"
         }
         className={cn(
-          "mx-auto select-text px-5 py-6",
+          "mx-auto select-text py-6 focus:outline-none",
           readerFont === "opendyslexic" ? "reader-font-opendyslexic" : "font-serif",
         )}
         style={{
@@ -1789,6 +1984,8 @@ function Reader() {
             bilingualOpen && bilingualLayout === "side-by-side" && !bilingualHideTranslations
               ? Math.min(1160, Math.round(width * 1.65))
               : width,
+          paddingLeft: marginPx,
+          paddingRight: marginPx,
           fontSize: font,
           lineHeight: lh,
         }}
@@ -2686,8 +2883,22 @@ function Reader() {
           setPage(Math.max(0, Math.min(pageIdx, Math.max(0, total - 1))));
         }}
         hiddenByOverlay={
-          notesOpen || infoOpen || quizOpen || Boolean(selectedWord) || Boolean(activeAnnotation)
+          a11yOpen ||
+          notesOpen ||
+          infoOpen ||
+          quizOpen ||
+          Boolean(selectedWord) ||
+          Boolean(activeAnnotation)
         }
+      />
+
+      <ReadingAccessibilityPanel
+        open={a11yOpen}
+        onClose={() => setA11yOpen(false)}
+        settings={readingA11y}
+        onChange={updateReadingA11y}
+        onReset={handleResetReadingA11y}
+        returnFocusRef={a11yTriggerRef}
       />
 
       <footer className="sticky bottom-0 border-t border-border/40 bg-reader-bg/95 px-3 py-3 backdrop-blur">
@@ -2698,9 +2909,9 @@ function Reader() {
             className="rounded-full p-3 disabled:opacity-30"
             aria-label="Previous page"
           >
-            <ChevronLeft />
+            <ChevronLeft aria-hidden />
           </button>
-          <div className="flex-1 text-center text-sm text-reader-muted">
+          <div className="flex-1 text-center text-sm text-reader-muted" aria-live="polite">
             Page {page + 1} of {total} · {Math.round(((page + 1) / total) * 100)}%
             <div className="text-xs">
               Session: {Math.floor(activeSec / 60)}m {activeSec % 60}s{" "}

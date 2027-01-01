@@ -1,10 +1,12 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowLeftRight,
   BookMarked,
   BookOpen,
   Compass,
+  EyeOff,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -12,12 +14,32 @@ import {
   Settings,
   Trophy,
   TreePalm,
+  WifiOff,
   X,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
-import { useProfile } from "@/hooks/use-data";
+import { useProfile, useRefreshMe } from "@/hooks/use-data";
+import { useOfflineSyncBootstrap, useOnlineStatus } from "@/hooks/use-offline";
+import { clearServiceWorkerPageCache } from "@/hooks/use-pwa-install";
+import { AccountAvatar } from "@/components/AccountAvatar";
+import { AccountSwitcherModal } from "@/components/AccountSwitcherModal";
 import { EggBadge, EnergyBadge, Lex, Logo } from "@/components/brand";
+import { OnboardingTour } from "@/components/OnboardingTour";
+import { SidebarInstallButton } from "@/components/PWAInstallPrompt";
+import {
+  ACCOUNT_CHANGE_EVENT,
+  completeDeviceSignOut,
+  getActiveAccount,
+  requestOpenAccountSwitcher,
+  type ActiveAccountState,
+} from "@/lib/account-switcher";
 import { DEMO_MODE } from "@/lib/demo-mode";
+import { clearDemoStateCache } from "@/lib/demo-store";
+import {
+  applyReducedMotionToDocument,
+  getSavedReadingAccessibility,
+  READING_A11Y_CHANGE_EVENT,
+} from "@/lib/guest-store";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -37,10 +59,17 @@ export function useSignOut() {
   const qc = useQueryClient();
   const navigate = useNavigate();
   return async () => {
+    clearDemoStateCache();
+    completeDeviceSignOut();
+    clearServiceWorkerPageCache();
     await qc.cancelQueries();
     qc.clear();
-    await supabase.auth.signOut();
-    navigate({ to: "/auth", replace: true });
+    if (!DEMO_MODE) {
+      await supabase.auth.signOut();
+      navigate({ to: "/auth", replace: true });
+    } else {
+      navigate({ to: "/dashboard", replace: true });
+    }
   };
 }
 
@@ -66,9 +95,44 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
+  const qc = useQueryClient();
   const { data: profile } = useProfile();
+  const refresh = useRefreshMe();
+  const isOnline = useOnlineStatus();
   const signOut = useSignOut();
   const [open, setOpen] = useState(false);
+  const [activeAcct, setActiveAcct] = useState<ActiveAccountState | null>(() => getActiveAccount());
+
+  useOfflineSyncBootstrap(refresh);
+
+  useEffect(() => {
+    const syncA11y = () => {
+      applyReducedMotionToDocument(getSavedReadingAccessibility().reducedMotion);
+    };
+    const syncAccount = () => {
+      setActiveAcct(getActiveAccount());
+      clearDemoStateCache();
+      clearServiceWorkerPageCache();
+      syncA11y();
+      void qc.invalidateQueries({ queryKey: ["me"] });
+    };
+    syncA11y();
+    window.addEventListener(READING_A11Y_CHANGE_EVENT, syncA11y);
+    window.addEventListener(ACCOUNT_CHANGE_EVENT, syncAccount);
+    return () => {
+      window.removeEventListener(READING_A11Y_CHANGE_EVENT, syncA11y);
+      window.removeEventListener(ACCOUNT_CHANGE_EVENT, syncAccount);
+    };
+  }, [qc]);
+
+  const activeName = activeAcct?.isGuestPrivate
+    ? "Guest Reader"
+    : (activeAcct?.displayName ?? profile?.display_name ?? "reader");
+  const activeSub = activeAcct?.isGuestPrivate
+    ? "Private session"
+    : activeAcct
+      ? `@${activeAcct.username}`
+      : "Active profile";
 
   return (
     <div className="min-h-screen bg-background">
@@ -80,26 +144,41 @@ export function AppShell({ children }: { children: ReactNode }) {
         </Link>
         <NavLinks />
         <div className="mt-auto space-y-3 rounded-2xl bg-sidebar-accent p-3">
-          <p className="text-sm font-semibold text-sidebar-accent-foreground">
-            Hi, {profile?.display_name ?? "reader"}!
-          </p>
+          <div className="flex items-center gap-2.5">
+            <AccountAvatar avatarId={activeAcct?.avatarId ?? "sproutling"} className="h-9 w-9" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-semibold text-sidebar-accent-foreground">
+                Hi, {activeName}!
+              </p>
+              <p className="truncate text-[11px] text-sidebar-accent-foreground/75">{activeSub}</p>
+            </div>
+          </div>
           <div className="flex flex-wrap gap-2">
             <EggBadge value={profile?.eggs} />
             <EnergyBadge value={profile?.energy} />
           </div>
-          {!DEMO_MODE && (
+          <div className="flex flex-col gap-1 border-t border-sidebar-border/40 pt-2">
             <button
+              type="button"
+              onClick={requestOpenAccountSwitcher}
+              className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-sm font-semibold text-sidebar-accent-foreground/90 hover:bg-sidebar/40 hover:text-sidebar-accent-foreground"
+            >
+              <ArrowLeftRight className="h-4 w-4" aria-hidden /> Switch account
+            </button>
+            <SidebarInstallButton />
+            <button
+              type="button"
               onClick={signOut}
-              className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-sm font-semibold text-sidebar-accent-foreground/80 hover:text-sidebar-accent-foreground"
+              className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-sm font-semibold text-sidebar-accent-foreground/80 hover:bg-sidebar/40 hover:text-sidebar-accent-foreground"
             >
               <LogOut className="h-4 w-4" aria-hidden /> Log out
             </button>
-          )}
+          </div>
         </div>
       </aside>
 
       {/* Mobile top bar */}
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-background/90 px-4 py-2 backdrop-blur lg:hidden">
+      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-border bg-background/90 px-4 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur lg:hidden">
         <Link to="/dashboard" className="flex items-center gap-1">
           <Lex className="h-9 w-9" bob={false} />
           <Logo className="text-lg" />
@@ -107,6 +186,14 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex items-center gap-2">
           <EggBadge value={profile?.eggs} className="px-2 py-0.5 text-xs" />
           <EnergyBadge value={profile?.energy} className="px-2 py-0.5 text-xs" />
+          <button
+            type="button"
+            aria-label="Switch account"
+            onClick={requestOpenAccountSwitcher}
+            className="rounded-xl p-1 hover:bg-muted"
+          >
+            <AccountAvatar avatarId={activeAcct?.avatarId ?? "sproutling"} className="h-8 w-8" />
+          </button>
           <button
             aria-label="Open menu"
             onClick={() => setOpen(true)}
@@ -141,26 +228,75 @@ export function AppShell({ children }: { children: ReactNode }) {
               </button>
             </div>
             <NavLinks onNavigate={() => setOpen(false)} />
-            {!DEMO_MODE && (
+            <div className="mt-auto space-y-1 border-t border-sidebar-border/40 pt-3">
               <button
-                onClick={signOut}
-                className="mt-auto flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-sidebar-foreground/80 hover:bg-sidebar-accent"
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  requestOpenAccountSwitcher();
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-sidebar-foreground/90 hover:bg-sidebar-accent"
+              >
+                <ArrowLeftRight className="h-4 w-4" aria-hidden /> Switch account
+              </button>
+              <SidebarInstallButton
+                className="px-4 py-2 text-sidebar-foreground/90 hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                onAfterClick={() => setOpen(false)}
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  void signOut();
+                }}
+                className="flex w-full items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold text-sidebar-foreground/80 hover:bg-sidebar-accent"
               >
                 <LogOut className="h-4 w-4" aria-hidden /> Log out
               </button>
-            )}
+            </div>
           </div>
         </div>
       )}
 
       <main className="paper-texture min-h-screen pb-24 lg:ml-64 lg:pb-10">
+        {activeAcct?.isGuestPrivate && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex flex-wrap items-center justify-center gap-2 border-b border-slate-300 bg-slate-100 px-4 py-2 text-center text-xs font-semibold text-slate-900"
+          >
+            <EyeOff className="h-3.5 w-3.5 shrink-0" aria-hidden />
+            <span>
+              Guest / Private Session — reading data, highlights, vocabulary, and Lex chats stay
+              temporary and clear when you sign out.
+            </span>
+            <button
+              type="button"
+              onClick={requestOpenAccountSwitcher}
+              className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] font-bold text-white"
+            >
+              Switch or exit
+            </button>
+          </div>
+        )}
+        {!isOnline && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="border-b border-amber-300 bg-amber-100 px-4 py-2 text-center text-xs font-semibold text-amber-950"
+          >
+            <WifiOff className="mr-1.5 inline h-3.5 w-3.5" aria-hidden />
+            Offline mode — saved books, reading positions, highlights, and notes stay available and
+            will sync when you reconnect.
+          </div>
+        )}
         <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:py-10">{children}</div>
       </main>
 
       {/* Mobile bottom nav */}
       <nav
         aria-label="Quick"
-        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-border bg-card/95 backdrop-blur lg:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur lg:hidden"
       >
         {MOBILE.map((n) => (
           <Link
@@ -176,6 +312,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </Link>
         ))}
       </nav>
+      <OnboardingTour />
+      <AccountSwitcherModal activeDisplayName={profile?.display_name} />
     </div>
   );
 }

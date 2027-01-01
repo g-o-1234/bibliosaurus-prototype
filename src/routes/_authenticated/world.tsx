@@ -1,8 +1,14 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
-import { Lock } from "lucide-react";
+import { BookOpen, Lock } from "lucide-react";
 import worldBg from "@/assets/world-bg.jpg";
 import { Bar, Card, DinoArt, EggBadge, EnergyBadge, PageHeader } from "@/components/brand";
+import { CollectionJournal } from "@/components/CollectionJournal";
+import {
+  PrehistoricMapDetail,
+  PrehistoricMapGallery,
+  PrehistoricWorldStrip,
+} from "@/components/PrehistoricMapExplorer";
 import {
   rpc,
   useAction,
@@ -13,10 +19,25 @@ import {
   useRules,
   useTransactions,
 } from "@/hooks/use-data";
+import { useMapProgression } from "@/hooks/use-map-progression";
 import { stageInfo } from "@/lib/game";
+import {
+  getPrehistoricMapById,
+  isPrehistoricMapId,
+  type PrehistoricMapId,
+} from "@/lib/prehistoric-maps";
 import { toast } from "sonner";
 
+type WorldSearch = {
+  view?: "maps" | "journal" | undefined;
+  map?: PrehistoricMapId | undefined;
+};
+
 export const Route = createFileRoute("/_authenticated/world")({
+  validateSearch: (search: Record<string, unknown>): WorldSearch => ({
+    view: search["view"] === "maps" ? "maps" : search["view"] === "journal" ? "journal" : undefined,
+    map: isPrehistoricMapId(search["map"]) ? search["map"] : undefined,
+  }),
   head: () => ({
     meta: [
       { title: "Dinosaur World — Bibliosaurus" },
@@ -31,6 +52,8 @@ export const Route = createFileRoute("/_authenticated/world")({
 });
 
 function World() {
+  const search = Route.useSearch();
+  const navigate = useNavigate();
   const { data: p } = useProfile();
   const { data: rules } = useRules();
   const { data: dinos } = useDinos();
@@ -58,6 +81,61 @@ function World() {
     rpc("equip_skin", { p_dinosaur_id: dino?.id, p_skin_id: s }),
   );
 
+  const progression = useMapProgression();
+  const openGallery = () => navigate({ to: "/world", search: { view: "maps" } });
+  const openJournal = () => navigate({ to: "/world", search: { view: "journal" } });
+  const returnToValley = () => navigate({ to: "/world", search: {} });
+  const selectMap = (id: PrehistoricMapId) =>
+    id === "valley" ? returnToValley() : navigate({ to: "/world", search: { map: id } });
+
+  if (search.view === "journal") {
+    return (
+      <CollectionJournal
+        collectibles={cols ?? []}
+        ownedIds={owned}
+        userDinos={dinos ?? []}
+        activeDinoId={p?.active_dinosaur_id}
+        badges={progression.badges}
+        onSelectMap={selectMap}
+        onOpenGallery={openGallery}
+        onReturnToValley={returnToValley}
+      />
+    );
+  }
+
+  if (search.view === "maps") {
+    return (
+      <PrehistoricMapGallery
+        onSelectMap={selectMap}
+        onReturnToValley={returnToValley}
+        onOpenJournal={openJournal}
+        mapStatuses={progression.statuses}
+        energyMilestoneTotal={progression.energyMilestoneTotal}
+      />
+    );
+  }
+
+  if (search.map && search.map !== "valley") {
+    return (
+      <PrehistoricMapDetail
+        map={getPrehistoricMapById(search.map)}
+        dinoSpecies={dino?.species_id ?? "sproutling"}
+        dinoSkin={dino?.skin_id}
+        dinoStage={st.stage}
+        dinoScale={st.scale}
+        dinoNickname={dino?.nickname}
+        onSelectMap={selectMap}
+        onOpenGallery={openGallery}
+        onReturnToValley={returnToValley}
+        onOpenJournal={openJournal}
+        unlockStatus={progression.statuses[search.map]}
+        mapStatuses={progression.statuses}
+        onCreatureDiscovered={progression.claimCreatureReward}
+        onActivityCompleted={progression.claimActivityReward}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -68,6 +146,12 @@ function World() {
             <EnergyBadge value={p?.energy} />
           </div>
         }
+      />
+      <PrehistoricWorldStrip
+        onOpenGallery={openGallery}
+        onSelectMap={selectMap}
+        onOpenJournal={openJournal}
+        mapStatuses={progression.statuses}
       />
       <div className="relative overflow-hidden rounded-3xl">
         <img src={worldBg} alt="" className="h-72 w-full object-cover sm:h-96" />
@@ -136,7 +220,17 @@ function World() {
           </div>
         </Card>
       </div>
-      <h2 className="text-2xl font-semibold">Collection</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-2xl font-semibold">Collection</h2>
+        <button
+          type="button"
+          onClick={openJournal}
+          className="inline-flex min-h-[38px] items-center gap-1.5 text-sm font-bold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        >
+          <BookOpen className="h-4 w-4 shrink-0" aria-hidden />
+          <span>Open Collection Journal</span>
+        </button>
+      </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         {cols?.map((c) => {
           const has = owned.has(c.id);

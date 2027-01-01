@@ -1,0 +1,59 @@
+{
+  "id": "/",
+  "name": "Bibliosaurus — Reading adventures with Lex",
+  "short_name": "Bibliosaurus",
+  "description": "A digital library for kids 8–13 with Lex the dinosaur reading buddy, real classic books, vocabulary tools, and reading rewards.",
+  "lang": "en",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#1c472a",
+  "background_color": "#fcf5e6",
+  "categories": ["books", "education", "kids"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Explore Library",
+      "short_name": "Explore",
+      "description": "Discover classic books to read",
+      "url": "/explore",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "My Library",
+      "short_name": "Library",
+      "description": "Open your bookshelf and saved offline books",
+      "url": "/shelf",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Ask Lex",
+      "short_name": "Ask Lex",
+      "description": "Chat with your reading companion",
+      "url": "/lex",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

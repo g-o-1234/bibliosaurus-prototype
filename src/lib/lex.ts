@@ -1,13 +1,34 @@
-export const WORD_LANGUAGES = [
-  { code: "en", label: "English" },
-  { code: "es", label: "Español" },
-  { code: "fr", label: "Français" },
-  { code: "de", label: "Deutsch" },
-  { code: "it", label: "Italiano" },
-  { code: "pt", label: "Português" },
-  { code: "zh-CN", label: "中文" },
-  { code: "ja", label: "日本語" },
+export type WordLanguageOption = {
+  code: string;
+  label: string;
+  speechLang: string;
+  dir?: "ltr" | "rtl";
+};
+
+export const WORD_LANGUAGES: WordLanguageOption[] = [
+  { code: "en", label: "English", speechLang: "en-US" },
+  { code: "zh-CN", label: "简体中文", speechLang: "zh-CN" },
+  { code: "zh-TW", label: "繁體中文", speechLang: "zh-TW" },
+  { code: "es", label: "Español", speechLang: "es-ES" },
+  { code: "fr", label: "Français", speechLang: "fr-FR" },
+  { code: "de", label: "Deutsch", speechLang: "de-DE" },
+  { code: "pt", label: "Português", speechLang: "pt-BR" },
+  { code: "it", label: "Italiano", speechLang: "it-IT" },
+  { code: "ja", label: "日本語", speechLang: "ja-JP" },
+  { code: "ko", label: "한국어", speechLang: "ko-KR" },
+  { code: "ar", label: "العربية", speechLang: "ar-SA", dir: "rtl" },
+  { code: "hi", label: "हिन्दी", speechLang: "hi-IN" },
+  { code: "ru", label: "Русский", speechLang: "ru-RU" },
 ];
+
+export function getWordLanguageOption(code?: string): WordLanguageOption | undefined {
+  if (!code) return undefined;
+  return WORD_LANGUAGES.find((l) => l.code === code);
+}
+
+export function getWordSpeechLang(code?: string): string {
+  return getWordLanguageOption(code)?.speechLang ?? "en-US";
+}
 export type WordDefinition = {
   word: string;
   definition: string;

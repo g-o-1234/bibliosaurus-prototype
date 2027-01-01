@@ -2,6 +2,7 @@ import { DEMO_MODE } from "./demo-mode";
 import { demoBookTexts } from "./demo-books";
 import { fetchBookText } from "./book-text.functions";
 import { extractAndCleanGutenbergText, type BookSourceInfo } from "./book-text-loader";
+import { getOfflineBook } from "./offline-books";
 
 export const BOOK_TEXT_CACHE_PREFIX = "bibliosaurus:book-text:v4:";
 
@@ -65,6 +66,18 @@ export async function loadClientBookText(bookId: number): Promise<LoadedBookText
     // ignore localStorage read error
   }
 
+  // Check dedicated IndexedDB offline copy before making a network request
+  const offlineCopy = await getOfflineBook(bookId).catch(() => null);
+  if (offlineCopy && offlineCopy.text) {
+    return {
+      ok: true,
+      text: offlineCopy.text,
+      format: offlineCopy.format,
+      ...(offlineCopy.source ? { source: offlineCopy.source } : {}),
+      info: offlineCopy.info ?? extractAndCleanGutenbergText("", { bookId }).info,
+    };
+  }
+
   let res: LoadedBookText;
   try {
     const httpRes = await fetch(`/api/book-text?id=${bookId}`);
@@ -74,7 +87,15 @@ export async function loadClientBookText(bookId: number): Promise<LoadedBookText
       res = (await fetchBookText({ data: { bookId } })) as LoadedBookText;
     }
   } catch {
-    res = (await fetchBookText({ data: { bookId } })) as LoadedBookText;
+    try {
+      res = (await fetchBookText({ data: { bookId } })) as LoadedBookText;
+    } catch {
+      return {
+        ok: false,
+        kind: "missing",
+        error: "You appear to be offline and this book has not been saved for offline reading yet.",
+      };
+    }
   }
 
   if (res.ok && res.text) {

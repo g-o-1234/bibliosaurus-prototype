@@ -80,7 +80,12 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
-      { name: "viewport", content: "width=device-width, initial-scale=1" },
+      { name: "viewport", content: "width=device-width, initial-scale=1, viewport-fit=cover" },
+      { name: "theme-color", content: "#1c472a" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "default" },
+      { name: "apple-mobile-web-app-title", content: "Bibliosaurus" },
       { title: "Bibliosaurus — Reading adventures with Lex" },
       {
         name: "description",
@@ -92,7 +97,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     ],
     links: [
       { rel: "stylesheet", href: appCss },
+      { rel: "manifest", href: "/manifest.webmanifest" },
       { rel: "icon", href: "/favicon.ico", type: "image/x-icon" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -124,6 +131,55 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+
+    // Never run the caching service worker during Vite development—it can cache
+    // stale optimized dependency modules and break dynamic client entry imports.
+    if (!import.meta.env.PROD) {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((registrations) =>
+          Promise.all(
+            registrations
+              .filter((reg) => reg.active?.scriptURL?.endsWith("/sw.js") || reg.scope.endsWith("/"))
+              .map((reg) => reg.unregister()),
+          ),
+        )
+        .catch(() => undefined);
+      if ("caches" in window) {
+        window.caches
+          .keys()
+          .then((keys) =>
+            Promise.all(
+              keys
+                .filter((key) => key.startsWith("bibliosaurus-"))
+                .map((key) => caches.delete(key)),
+            ),
+          )
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    const registerSW = () => {
+      navigator.serviceWorker
+        .register("/sw.js", { scope: "/" })
+        .then((registration) => {
+          void registration.update().catch(() => undefined);
+        })
+        .catch(() => {
+          /* ignore registration failures in unsupported/restricted contexts */
+        });
+    };
+    if (document.readyState === "complete") {
+      registerSW();
+      return;
+    }
+    window.addEventListener("load", registerSW, { once: true });
+    return () => window.removeEventListener("load", registerSW);
+  }, []);
 
   useEffect(() => {
     if (DEMO_MODE) return;

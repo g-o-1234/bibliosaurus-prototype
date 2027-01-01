@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { BookSourceInfo } from "@/lib/book-text-loader";
 import type { GBook } from "@/lib/gutendex";
-import { contributorsByRole } from "@/lib/gutendex";
+import { authorsOf, contributorsByRole } from "@/lib/gutendex";
 
 type BookInfoContentProps = {
   book?: GBook | undefined;
@@ -22,9 +22,13 @@ export function BookInfoContent({
   const roles = book ? contributorsByRole(book) : null;
   const sourceUrl = sourceInfo?.sourceUrl ?? `https://www.gutenberg.org/ebooks/${bookId}`;
   const licenseUrl = sourceInfo?.licenseUrl ?? "https://www.gutenberg.org/policy/license.html";
-  const hasCredits = Boolean(sourceInfo?.credits.length);
-  const hasEditionNotes = Boolean(sourceInfo?.editionNotes.length);
-  const hasTranscriberNotes = Boolean(sourceInfo?.transcriberNotes.length);
+  const credits = sourceInfo?.credits ?? [];
+  const editionNotes = sourceInfo?.editionNotes ?? [];
+  const transcriberNotes = sourceInfo?.transcriberNotes ?? [];
+  const hasCredits = credits.length > 0;
+  const hasEditionNotes = editionNotes.length > 0;
+  const hasTranscriberNotes = transcriberNotes.length > 0;
+  const authorList = book?.authors ?? [];
   const copyright = book?.copyright;
 
   return (
@@ -74,30 +78,36 @@ export function BookInfoContent({
             <dd className="inline">{sourceInfo.isbn}</dd>
           </div>
         )}
-        {compact && roles && roles.authors.length > 0 && (
+        {compact && book && authorList.length > 0 && (
           <div>
             <dt className="inline font-semibold text-foreground">
-              Author{roles.authors.length > 1 ? "s" : ""}:
+              Author{authorList.length > 1 ? "s" : ""}:
             </dt>{" "}
-            <dd className="inline">{roles.authors.map((a) => a.name).join("; ")}</dd>
+            <dd className="inline">{authorsOf(book)}</dd>
           </div>
         )}
         {compact && roles && roles.translators.length > 0 && (
           <div>
-            <dt className="inline font-semibold text-foreground">Translator:</dt>{" "}
-            <dd className="inline">{roles.translators.map((a) => a.name).join("; ")}</dd>
+            <dt className="inline font-semibold text-foreground">
+              Translator{roles.translators.length > 1 ? "s" : ""}:
+            </dt>{" "}
+            <dd className="inline">{roles.translators.join("; ")}</dd>
           </div>
         )}
         {compact && roles && roles.illustrators.length > 0 && (
           <div>
-            <dt className="inline font-semibold text-foreground">Illustrator:</dt>{" "}
-            <dd className="inline">{roles.illustrators.map((a) => a.name).join("; ")}</dd>
+            <dt className="inline font-semibold text-foreground">
+              Illustrator{roles.illustrators.length > 1 ? "s" : ""}:
+            </dt>{" "}
+            <dd className="inline">{roles.illustrators.join("; ")}</dd>
           </div>
         )}
         {compact && roles && roles.editors.length > 0 && (
           <div>
-            <dt className="inline font-semibold text-foreground">Editor:</dt>{" "}
-            <dd className="inline">{roles.editors.map((a) => a.name).join("; ")}</dd>
+            <dt className="inline font-semibold text-foreground">
+              Editor{roles.editors.length > 1 ? "s" : ""}:
+            </dt>{" "}
+            <dd className="inline">{roles.editors.join("; ")}</dd>
           </div>
         )}
         <div>
@@ -119,7 +129,7 @@ export function BookInfoContent({
             Digitization &amp; Proofreading Credits
           </h3>
           <div className="mt-1.5 space-y-1.5 leading-relaxed">
-            {sourceInfo!.credits.map((credit, idx) => (
+            {credits.map((credit, idx) => (
               <p key={idx}>{credit}</p>
             ))}
           </div>
@@ -130,7 +140,7 @@ export function BookInfoContent({
         <div className="rounded-xl border border-border bg-background/70 p-3">
           <h3 className="text-xs font-bold text-foreground">Edition Notes</h3>
           <div className="mt-1.5 space-y-1.5 leading-relaxed">
-            {sourceInfo!.editionNotes.map((note, idx) => (
+            {editionNotes.map((note, idx) => (
               <p key={idx}>{note}</p>
             ))}
           </div>
@@ -141,7 +151,7 @@ export function BookInfoContent({
         <div className="rounded-xl border border-border bg-background/70 p-3">
           <h3 className="text-xs font-bold text-foreground">Transcriber&apos;s Notes</h3>
           <div className="mt-1.5 space-y-2 whitespace-pre-line leading-relaxed">
-            {sourceInfo!.transcriberNotes.map((note, idx) => (
+            {transcriberNotes.map((note, idx) => (
               <p key={idx}>{note}</p>
             ))}
           </div>

@@ -7,6 +7,7 @@ import {
   Feather,
   Flower2,
   Compass,
+  HardDrive,
   Shell,
   Sprout,
 } from "lucide-react";
@@ -15,6 +16,7 @@ import { cn } from "@/lib/utils";
 import { coverVariant, isVerifiedCover, normalizeTitle } from "@/lib/book-display";
 import { classifyBookReadingLevel } from "@/lib/reading-level";
 import { isFavoriteBook, toggleFavoriteBook } from "@/lib/guest-store";
+import { isBookSavedOffline, OFFLINE_BOOKS_CHANGE_EVENT } from "@/lib/offline-books";
 
 export function Cover({
   src,
@@ -99,9 +101,14 @@ export function BookCard({
   const display = normalizeTitle(title);
   const readingLevel = classifyBookReadingLevel({ title, subjects, bookshelves });
   const [favorited, setFavorited] = useState(false);
+  const [savedOffline, setSavedOffline] = useState(false);
 
   useEffect(() => {
     setFavorited(isFavoriteBook(id));
+    setSavedOffline(isBookSavedOffline(id));
+    const onChange = () => setSavedOffline(isBookSavedOffline(id));
+    window.addEventListener(OFFLINE_BOOKS_CHANGE_EVENT, onChange);
+    return () => window.removeEventListener(OFFLINE_BOOKS_CHANGE_EVENT, onChange);
   }, [id]);
 
   return (
@@ -155,6 +162,14 @@ export function BookCard({
             {downloads !== undefined && (
               <span className="inline-flex items-center gap-1">
                 <Download className="h-3 w-3" aria-hidden /> {downloads.toLocaleString()}
+              </span>
+            )}
+            {savedOffline && (
+              <span
+                title="Available offline"
+                className="inline-flex items-center gap-1 rounded-md bg-sage/60 px-1.5 py-0.5 font-semibold text-secondary-foreground"
+              >
+                <HardDrive className="h-3 w-3" aria-hidden /> Offline
               </span>
             )}
           </div>

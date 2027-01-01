@@ -94,7 +94,7 @@ export function DinoArt({
     <div className={cn("flex items-end justify-center", className)}>
       <img
         src={SPECIES_ART[species] ?? SPECIES_ART["sproutling"]}
-        alt={`${species} dinosaur`}
+        alt={`${species} companion`}
         width={1024}
         height={1024}
         className="h-full w-full object-contain drop-shadow-xl transition-transform duration-700"

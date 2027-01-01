@@ -1,5 +1,17 @@
 import type { Database } from "@/integrations/supabase/types";
 import { demoCatalog } from "./demo-catalog";
+import {
+  DEFAULT_DEMO_ACCOUNT_ID,
+  getActiveAccount,
+  getActiveStorageScopeId,
+  isGuestPrivateSessionActive,
+  scopedStorageGet,
+  scopedStorageRemove,
+  scopedStorageSet,
+} from "./account-switcher";
+import { PREHISTORIC_CREATURES } from "./prehistoric-creatures";
+import { MAP_DISCOVERY_ACTIVITIES } from "./prehistoric-exploration";
+import { EXPLORATION_BADGES, EXPLORATION_REWARD_AMOUNTS } from "./prehistoric-progression";
 
 type Tables = Database["public"]["Tables"];
 type Table = keyof Tables;
@@ -155,50 +167,138 @@ export function createDemoState(): State {
   } as State;
 }
 
+function createEmptyAccountState(accountId: string, displayName: string): State {
+  const now = stamp();
+  const dinoId = `${accountId}-sprout`;
+  return {
+    ...demoCatalog,
+    profiles: [
+      {
+        id: accountId,
+        display_name: displayName || "Reader",
+        preferred_language: "en",
+        onboarded: true,
+        eggs: 0,
+        energy: 0,
+        xp: 0,
+        total_eggs_earned: 0,
+        active_dinosaur_id: dinoId,
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+    user_books: [],
+    reading_progress: [],
+    user_dinosaurs: [
+      {
+        id: dinoId,
+        user_id: accountId,
+        species_id: "sproutling",
+        nickname: "Sprout",
+        xp: 0,
+        skin_id: null,
+        created_at: now,
+      },
+    ],
+    dinosaur_inventory: [
+      {
+        user_id: accountId,
+        collectible_id: "sproutling",
+        acquired_at: now,
+      },
+    ],
+    reading_streaks: [
+      {
+        user_id: accountId,
+        current_streak: 0,
+        longest_streak: 0,
+        last_read_date: null,
+      },
+    ],
+    bookmarks: [],
+    reading_sessions: [],
+    user_achievements: [],
+    reward_transactions: [],
+  } as State;
+}
+
 let cached: State | undefined;
+let cachedScope: string | undefined;
+
+function currentUserId(): string {
+  const scope = getActiveStorageScopeId();
+  return scope === DEFAULT_DEMO_ACCOUNT_ID ? DEMO_USER_ID : scope;
+}
+
 export function getDemoState(): State {
+  const scope = getActiveStorageScopeId();
   if (typeof window === "undefined") return createDemoState();
-  if (!cached) {
+  if (!cached || cachedScope !== scope) {
+    cachedScope = scope;
+    cached = undefined;
     try {
       const raw =
-        localStorage.getItem(DEMO_STORAGE_KEY) ?? sessionStorage.getItem(DEMO_STORAGE_KEY);
+        scopedStorageGet(DEMO_STORAGE_KEY, scope) ??
+        (scope === DEFAULT_DEMO_ACCOUNT_ID ? sessionStorage.getItem(DEMO_STORAGE_KEY) : null);
       if (raw) cached = JSON.parse(raw) as State;
     } catch {
       /* storage may be unavailable */
     }
-    cached ??= createDemoState();
+    if (!cached) {
+      if (scope === DEFAULT_DEMO_ACCOUNT_ID) {
+        cached = createDemoState();
+      } else {
+        const active = getActiveAccount();
+        cached = createEmptyAccountState(scope, active?.displayName ?? "Reader");
+      }
+    }
   }
   return cached;
 }
+
 export function saveDemoState(state: State) {
   if (typeof window === "undefined") return;
+  const scope = getActiveStorageScopeId();
   cached = state;
+  cachedScope = scope;
   const serialized = JSON.stringify(state);
   try {
-    localStorage.setItem(DEMO_STORAGE_KEY, serialized);
+    scopedStorageSet(DEMO_STORAGE_KEY, serialized, scope);
   } catch {
     /* keep memory persistence */
   }
-  try {
-    sessionStorage.setItem(DEMO_STORAGE_KEY, serialized);
-  } catch {
-    /* keep memory persistence */
+  if (scope === DEFAULT_DEMO_ACCOUNT_ID && !isGuestPrivateSessionActive()) {
+    try {
+      sessionStorage.setItem(DEMO_STORAGE_KEY, serialized);
+    } catch {
+      /* keep memory persistence */
+    }
   }
 }
+
 export function resetDemoState() {
+  const scope = getActiveStorageScopeId();
   cached = undefined;
+  cachedScope = undefined;
   if (typeof window !== "undefined") {
     try {
-      localStorage.removeItem(DEMO_STORAGE_KEY);
+      scopedStorageRemove(DEMO_STORAGE_KEY, scope);
     } catch {
       /* ignore */
     }
-    try {
-      sessionStorage.removeItem(DEMO_STORAGE_KEY);
-    } catch {
-      /* ignore */
+    if (scope === DEFAULT_DEMO_ACCOUNT_ID) {
+      try {
+        sessionStorage.removeItem(DEMO_STORAGE_KEY);
+      } catch {
+        /* ignore */
+      }
     }
   }
+}
+
+export function clearDemoStateCache() {
+  cached = undefined;
+  cachedScope = undefined;
 }
 
 class DemoQuery {
@@ -304,7 +404,7 @@ export function runDemoAction(name: string, args: Record<string, unknown>) {
   if (!profile) throw new Error("Demo profile unavailable");
   const rule = (key: string) =>
     Number(state.reward_rules.find((r) => r["key"] === key)?.["value"] ?? 0);
-  const record = (currency: string, amount: number, reason: string, ref = id()) => {
+  const record = (currency: string, amount: number, reason: string, ref: string = id()) => {
     profile[currency] = Number(profile[currency]) + amount;
     if (currency === "eggs" && amount > 0)
       profile["total_eggs_earned"] = Number(profile["total_eggs_earned"]) + amount;
@@ -551,6 +651,47 @@ export function runDemoAction(name: string, args: Record<string, unknown>) {
       eggs: eggsEarned,
       achievements: achievements(),
     };
+  } else if (name === "claim_map_reward") {
+    const kind = String(args["p_kind"] ?? "");
+    const refId = String(args["p_ref_id"] ?? "");
+    const label = String(args["p_label"] ?? "Prehistoric discovery").slice(0, 80);
+
+    let currency: "energy" | "eggs" = "energy";
+    let amount = 0;
+    let txRef = "";
+
+    if (kind === "creature") {
+      if (!PREHISTORIC_CREATURES.some((c) => c.id === refId)) {
+        throw new Error("Unknown prehistoric creature");
+      }
+      currency = "energy";
+      amount = EXPLORATION_REWARD_AMOUNTS.creatureDiscoveryEnergy;
+      txRef = `map-discovery:${refId}`;
+    } else if (kind === "activity") {
+      if (!MAP_DISCOVERY_ACTIVITIES.some((a) => a.id === refId)) {
+        throw new Error("Unknown discovery activity");
+      }
+      currency = "energy";
+      amount = EXPLORATION_REWARD_AMOUNTS.activityCompletionEnergy;
+      txRef = `map-activity:${refId}`;
+    } else if (kind === "badge") {
+      if (!EXPLORATION_BADGES.some((b) => b.id === refId)) {
+        throw new Error("Unknown exploration badge");
+      }
+      currency = "eggs";
+      amount = EXPLORATION_REWARD_AMOUNTS.badgeEggs;
+      txRef = `map-badge:${refId}`;
+    } else {
+      throw new Error("Unknown map reward type");
+    }
+
+    const alreadyAwarded = state.reward_transactions.some((t) => t["ref"] === txRef);
+    if (alreadyAwarded) {
+      result = { awarded: false, currency, amount: 0, ref: txRef };
+    } else {
+      record(currency, amount, label, txRef);
+      result = { awarded: true, currency, amount, ref: txRef };
+    }
   } else throw new Error(`Unknown demo action: ${name}`);
   profile["updated_at"] = stamp();
   saveDemoState(state);
@@ -560,10 +701,15 @@ export function runDemoAction(name: string, args: Record<string, unknown>) {
 export const demoClient = {
   from: (table: Table) => new DemoQuery(table),
   auth: {
-    getUser: async () => ({
-      data: { user: { id: DEMO_USER_ID, user_metadata: { display_name: "StarReader" } } },
-      error: null,
-    }),
+    getUser: async () => {
+      const active = getActiveAccount();
+      const id = currentUserId();
+      const displayName = active?.displayName ?? "StarReader";
+      return {
+        data: { user: { id, user_metadata: { display_name: displayName } } },
+        error: null,
+      };
+    },
   },
   rpc: async (name: string, args: Record<string, unknown>) => {
     try {

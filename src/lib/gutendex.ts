@@ -309,8 +309,18 @@ export const fetchBook = async (id: number): Promise<GBook> => {
     // Fallback to Project Gutenberg's own RDF record for this id.
     const { fetchGutenbergMeta } = await import("./book-text.functions");
     const meta = await fetchGutenbergMeta({ data: { bookId: id } }).catch(() => null);
-    if (!meta) throw error;
-    resolved = normalizeBookContributors(meta);
+    if (meta) {
+      resolved = normalizeBookContributors(meta);
+    } else if (typeof window !== "undefined" && !isVitestRuntime()) {
+      const { getOfflineBook } = await import("./offline-books");
+      const offline = await getOfflineBook(id).catch(() => null);
+      if (offline?.book) {
+        return normalizeBookContributors(offline.book);
+      }
+      throw error;
+    } else {
+      throw error;
+    }
   }
   if (typeof window !== "undefined" && !isVitestRuntime()) {
     const mapping: Record<number, number> = {};

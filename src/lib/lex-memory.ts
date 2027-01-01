@@ -1,3 +1,10 @@
+import {
+  getActiveStorageScopeId,
+  scopedStorageGet,
+  scopedStorageRemove,
+  scopedStorageSet,
+} from "./account-switcher";
+
 export const LEX_MEMORY_SCHEMA_VERSION = 1;
 export const MAX_SAVED_CONVERSATIONS = 20;
 export const MAX_MESSAGES_PER_CONVERSATION = 60;
@@ -5,6 +12,7 @@ export const MAX_VOCAB_MEMORY_ITEMS = 40;
 export const MAX_CONCEPT_MEMORY_ITEMS = 30;
 export const MAX_BOOK_MEMORY_ITEMS = 25;
 export const MAX_CHAPTERS_PER_BOOK_MEMORY = 15;
+export const MAX_DISCUSSED_PASSAGES_PER_BOOK = 12;
 
 export type LexExplanationLevel = "auto" | "simpler" | "balanced" | "deeper";
 export type LexResolvedLevel = "simpler" | "balanced" | "deeper";
@@ -56,12 +64,25 @@ export type LexConceptMemoryItem = {
   lastShownAt: string;
 };
 
+export type LexDiscussedPassageItem = {
+  label: string;
+  chapterTitle?: string | undefined;
+  pageNumber: number;
+  excerpt: string;
+  discussedAt: string;
+};
+
 export type LexBookMemoryItem = {
   bookId: number;
   bookTitle: string;
   chaptersDiscussed: string[];
   discussionCount: number;
   lastDiscussedAt: string;
+  lastChapterTitle?: string | undefined;
+  lastPageNumber?: number | undefined;
+  totalPages?: number | undefined;
+  furthestPageReached?: number | undefined;
+  discussedPassages?: LexDiscussedPassageItem[] | undefined;
 };
 
 export type LexLearningProfile = {
@@ -90,9 +111,30 @@ export type LexMemoryContextPayload = {
   adaptedLevel?: LexResolvedLevel | undefined;
   preferredStyle?: LexExplanationStyle | undefined;
   struggledVocabulary?: string[] | undefined;
+  resolvedVocabulary?: string[] | undefined;
   understoodConcepts?: string[] | undefined;
+  masteredConcepts?: string[] | undefined;
   recentBooks?: Array<{ bookTitle: string; chapters: string[] }> | undefined;
   currentBookChapters?: string[] | undefined;
+  currentBookPosition?:
+    | {
+        chapterTitle?: string | undefined;
+        pageNumber: number;
+        totalPages?: number | undefined;
+        furthestPageReached?: number | undefined;
+        percent?: number | undefined;
+      }
+    | undefined;
+  discussedPassages?:
+    | Array<{
+        label: string;
+        chapterTitle?: string | undefined;
+        pageNumber: number;
+        excerpt: string;
+      }>
+    | undefined;
+  earnedBadges?: string[] | undefined;
+  activeChallenges?: Array<{ title: string; progressLabel: string }> | undefined;
 };
 
 /** Structured learning signals returned by the backend after analyzing a turn. */
@@ -142,7 +184,9 @@ export function normalizeLexProfileId(raw?: string | null | undefined): string {
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, "")
     .slice(0, 64);
-  return cleaned || "guest";
+  if (cleaned) return cleaned;
+  const activeScope = getActiveStorageScopeId();
+  return activeScope !== "demo-reader" ? activeScope : "guest";
 }
 
 function profileStorageKey(profileId: string): string {
@@ -268,6 +312,49 @@ export function sanitizeLexLearningProfile(raw: unknown, profileId: string): Lex
             new Set(rec.chaptersDiscussed.map((c) => sanitizeShortText(c, 120)).filter(Boolean)),
           ).slice(0, MAX_CHAPTERS_PER_BOOK_MEMORY)
         : [];
+      const passages: LexDiscussedPassageItem[] = [];
+      if (Array.isArray(rec.discussedPassages)) {
+        const seenPassages = new Set<string>();
+        for (const p of rec.discussedPassages) {
+          if (!p || typeof p !== "object") continue;
+          const pr = p as Record<string, unknown>;
+          const label = sanitizeShortText(pr.label, 120);
+          const pageNumber =
+            typeof pr.pageNumber === "number" && Number.isFinite(pr.pageNumber) && pr.pageNumber > 0
+              ? Math.floor(pr.pageNumber)
+              : 0;
+          const dedupeKey = `${pageNumber}:${label.toLowerCase()}`;
+          if (!label || !pageNumber || seenPassages.has(dedupeKey)) continue;
+          seenPassages.add(dedupeKey);
+          passages.push({
+            label,
+            chapterTitle: sanitizeShortText(pr.chapterTitle, 120) || undefined,
+            pageNumber,
+            excerpt: sanitizeShortText(pr.excerpt, 200),
+            discussedAt:
+              typeof pr.discussedAt === "string" && pr.discussedAt
+                ? pr.discussedAt
+                : base.updatedAt,
+          });
+          if (passages.length >= MAX_DISCUSSED_PASSAGES_PER_BOOK) break;
+        }
+      }
+      const lastPageNumber =
+        typeof rec.lastPageNumber === "number" &&
+        Number.isFinite(rec.lastPageNumber) &&
+        rec.lastPageNumber > 0
+          ? Math.floor(rec.lastPageNumber)
+          : undefined;
+      const totalPages =
+        typeof rec.totalPages === "number" && Number.isFinite(rec.totalPages) && rec.totalPages > 0
+          ? Math.floor(rec.totalPages)
+          : undefined;
+      const furthestRaw =
+        typeof rec.furthestPageReached === "number" &&
+        Number.isFinite(rec.furthestPageReached) &&
+        rec.furthestPageReached > 0
+          ? Math.floor(rec.furthestPageReached)
+          : lastPageNumber;
       bookList.push({
         bookId: bId,
         bookTitle: bTitle,
@@ -280,6 +367,11 @@ export function sanitizeLexLearningProfile(raw: unknown, profileId: string): Lex
           typeof rec.lastDiscussedAt === "string" && rec.lastDiscussedAt
             ? rec.lastDiscussedAt
             : base.updatedAt,
+        lastChapterTitle: sanitizeShortText(rec.lastChapterTitle, 120) || undefined,
+        lastPageNumber,
+        totalPages,
+        furthestPageReached: furthestRaw,
+        discussedPassages: passages.length > 0 ? passages : undefined,
       });
       if (bookList.length >= MAX_BOOK_MEMORY_ITEMS) break;
     }
@@ -370,7 +462,7 @@ function sanitizeConversationRecord(raw: unknown): LexConversationRecord | null 
 function readLocalJson<T>(key: string, fallback: T): T {
   if (typeof window === "undefined") return fallback;
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = scopedStorageGet(key);
     if (!raw) return fallback;
     return JSON.parse(raw) as T;
   } catch {
@@ -381,7 +473,7 @@ function readLocalJson<T>(key: string, fallback: T): T {
 function writeLocalJson<T>(key: string, value: T): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    scopedStorageSet(key, JSON.stringify(value));
   } catch {
     /* ignore storage quota or privacy-mode errors */
   }
@@ -390,7 +482,7 @@ function writeLocalJson<T>(key: string, value: T): void {
 function removeLocalKey(key: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(key);
+    scopedStorageRemove(key);
   } catch {
     /* ignore storage errors */
   }
@@ -457,13 +549,103 @@ export function upsertConversation(
 }
 
 /**
+ * Updates the student's tracked reading position (book, chapter, page, total pages,
+ * furthest page reached) without counting it as a new conversation turn.
+ * Returns the original profile reference when nothing meaningful changed.
+ */
+export function recordReadingPosition(
+  profile: LexLearningProfile,
+  context: {
+    bookId: number;
+    bookTitle?: string | undefined;
+    chapterTitle?: string | undefined;
+    pageNumber?: number | undefined;
+    totalPages?: number | undefined;
+  },
+): LexLearningProfile {
+  if (!(context.bookId > 0)) return profile;
+  const bookTitle = sanitizeShortText(context.bookTitle, 140) || `Book #${context.bookId}`;
+  const chapterTitle = sanitizeShortText(context.chapterTitle, 120) || undefined;
+  const pageNumber =
+    typeof context.pageNumber === "number" &&
+    Number.isFinite(context.pageNumber) &&
+    context.pageNumber > 0
+      ? Math.floor(context.pageNumber)
+      : undefined;
+  const totalPages =
+    typeof context.totalPages === "number" &&
+    Number.isFinite(context.totalPages) &&
+    context.totalPages > 0
+      ? Math.floor(context.totalPages)
+      : undefined;
+  if (!pageNumber && !chapterTitle) return profile;
+
+  const existing = profile.booksDiscussed.find((b) => b.bookId === context.bookId);
+  if (existing) {
+    const nextFurthest =
+      pageNumber !== undefined
+        ? Math.max(existing.furthestPageReached ?? 0, pageNumber)
+        : existing.furthestPageReached;
+    const unchanged =
+      existing.bookTitle === bookTitle &&
+      existing.lastChapterTitle === (chapterTitle ?? existing.lastChapterTitle) &&
+      existing.lastPageNumber === (pageNumber ?? existing.lastPageNumber) &&
+      existing.totalPages === (totalPages ?? existing.totalPages) &&
+      existing.furthestPageReached === nextFurthest;
+    if (unchanged) return profile;
+
+    const now = new Date().toISOString();
+    const updated: LexBookMemoryItem = {
+      ...existing,
+      bookTitle,
+      lastChapterTitle: chapterTitle ?? existing.lastChapterTitle,
+      lastPageNumber: pageNumber ?? existing.lastPageNumber,
+      totalPages: totalPages ?? existing.totalPages,
+      furthestPageReached: nextFurthest,
+      lastDiscussedAt: now,
+    };
+    const rest = profile.booksDiscussed.filter((b) => b.bookId !== context.bookId);
+    return {
+      ...profile,
+      booksDiscussed: [updated, ...rest].slice(0, MAX_BOOK_MEMORY_ITEMS),
+      updatedAt: now,
+    };
+  }
+
+  const now = new Date().toISOString();
+  const created: LexBookMemoryItem = {
+    bookId: context.bookId,
+    bookTitle,
+    chaptersDiscussed: [],
+    discussionCount: 0,
+    lastDiscussedAt: now,
+    lastChapterTitle: chapterTitle,
+    lastPageNumber: pageNumber,
+    totalPages,
+    furthestPageReached: pageNumber,
+  };
+  return {
+    ...profile,
+    booksDiscussed: [created, ...profile.booksDiscussed].slice(0, MAX_BOOK_MEMORY_ITEMS),
+    updatedAt: now,
+  };
+}
+
+/**
  * Applies structured learning signals from a completed turn to the student's
  * learning profile using bounded, gradual adaptation (never jumping wildly on one message).
  */
 export function applyLearningUpdate(
   profile: LexLearningProfile,
   update: LexLearningUpdate,
-  context: { bookId: number; bookTitle?: string | undefined; chapterTitle?: string | undefined },
+  context: {
+    bookId: number;
+    bookTitle?: string | undefined;
+    chapterTitle?: string | undefined;
+    pageNumber?: number | undefined;
+    totalPages?: number | undefined;
+    citations?: LexMemoryCitation[] | undefined;
+  },
 ): LexLearningProfile {
   const now = new Date().toISOString();
   let nextScore = profile.levelSignalScore;
@@ -546,6 +728,51 @@ export function applyLearningUpdate(
   const nextBooks = [...profile.booksDiscussed];
   const bookTitle = sanitizeShortText(context.bookTitle, 140);
   const chapterTitle = sanitizeShortText(update.discussedChapter ?? context.chapterTitle, 120);
+  const pageNumber =
+    typeof context.pageNumber === "number" &&
+    Number.isFinite(context.pageNumber) &&
+    context.pageNumber > 0
+      ? Math.floor(context.pageNumber)
+      : undefined;
+  const totalPages =
+    typeof context.totalPages === "number" &&
+    Number.isFinite(context.totalPages) &&
+    context.totalPages > 0
+      ? Math.floor(context.totalPages)
+      : undefined;
+
+  const mergePassages = (
+    existing: LexDiscussedPassageItem[] = [],
+  ): LexDiscussedPassageItem[] | undefined => {
+    const fresh: LexDiscussedPassageItem[] = [];
+    for (const cit of context.citations ?? []) {
+      const label = sanitizeShortText(cit.label, 120);
+      const pg =
+        typeof cit.pageNumber === "number" && Number.isFinite(cit.pageNumber) && cit.pageNumber > 0
+          ? Math.floor(cit.pageNumber)
+          : 0;
+      if (!label || !pg) continue;
+      fresh.push({
+        label,
+        chapterTitle: sanitizeShortText(cit.chapterTitle, 120) || undefined,
+        pageNumber: pg,
+        excerpt: sanitizeShortText(cit.excerpt, 200),
+        discussedAt: now,
+      });
+    }
+    if (fresh.length === 0) return existing.length > 0 ? existing : undefined;
+    const seen = new Set<string>();
+    const combined: LexDiscussedPassageItem[] = [];
+    for (const item of [...fresh, ...existing]) {
+      const key = `${item.pageNumber}:${item.label.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(item);
+      if (combined.length >= MAX_DISCUSSED_PASSAGES_PER_BOOK) break;
+    }
+    return combined;
+  };
+
   if (context.bookId > 0 && bookTitle) {
     const idx = nextBooks.findIndex((b) => b.bookId === context.bookId);
     if (idx >= 0) {
@@ -556,12 +783,21 @@ export function applyLearningUpdate(
             MAX_CHAPTERS_PER_BOOK_MEMORY,
           )
         : prev.chaptersDiscussed;
+      const furthest =
+        pageNumber !== undefined
+          ? Math.max(prev.furthestPageReached ?? 0, pageNumber)
+          : prev.furthestPageReached;
       nextBooks[idx] = {
         ...prev,
         bookTitle,
         chaptersDiscussed: chapters,
         discussionCount: Math.min(9999, prev.discussionCount + 1),
         lastDiscussedAt: now,
+        lastChapterTitle: sanitizeShortText(context.chapterTitle, 120) || prev.lastChapterTitle,
+        lastPageNumber: pageNumber ?? prev.lastPageNumber,
+        totalPages: totalPages ?? prev.totalPages,
+        furthestPageReached: furthest,
+        discussedPassages: mergePassages(prev.discussedPassages),
       };
     } else {
       nextBooks.unshift({
@@ -570,6 +806,11 @@ export function applyLearningUpdate(
         chaptersDiscussed: chapterTitle ? [chapterTitle] : [],
         discussionCount: 1,
         lastDiscussedAt: now,
+        lastChapterTitle: sanitizeShortText(context.chapterTitle, 120) || undefined,
+        lastPageNumber: pageNumber,
+        totalPages,
+        furthestPageReached: pageNumber,
+        discussedPassages: mergePassages([]),
       });
     }
   }
@@ -591,36 +832,117 @@ export function applyLearningUpdate(
 }
 
 /**
- * Builds the compact, privacy-safe memory payload sent to /api/lex-chat.
+ * Builds the compact, privacy-safe, spoiler-aware memory payload sent to /api/lex-chat.
  */
 export function buildLexMemoryContextPayload(
   profile: LexLearningProfile,
   currentBookId: number,
+  opts?: {
+    currentPageNumber?: number | undefined;
+    currentTotalPages?: number | undefined;
+    currentChapterTitle?: string | undefined;
+    allowSpoilers?: boolean | undefined;
+    notebookWords?: string[] | undefined;
+  },
 ): LexMemoryContextPayload {
-  const unresolvedVocab = profile.struggledVocabulary
-    .filter((v) => !v.resolved)
+  const unresolvedVocabSet = new Set(
+    profile.struggledVocabulary
+      .filter((v) => !v.resolved)
+      .slice(0, 10)
+      .map((v) => v.word),
+  );
+  // Optionally include a few saved Vocabulary Notebook words for the current book
+  for (const raw of opts?.notebookWords ?? []) {
+    const clean = sanitizeShortText(raw, 48).toLowerCase();
+    if (clean && !unresolvedVocabSet.has(clean) && unresolvedVocabSet.size < 12) {
+      unresolvedVocabSet.add(clean);
+    }
+  }
+  const unresolvedVocab = Array.from(unresolvedVocabSet).slice(0, 12);
+
+  const resolvedVocab = profile.struggledVocabulary
+    .filter((v) => v.resolved)
     .slice(0, 10)
     .map((v) => v.word);
-  const understoodConcepts = profile.understoodConcepts.slice(0, 8).map((c) => c.concept);
+
+  const masteredConcepts = profile.understoodConcepts
+    .filter((c) => c.evidenceCount >= 2)
+    .slice(0, 8)
+    .map((c) => c.concept);
+  const understoodConcepts = profile.understoodConcepts
+    .filter((c) => c.evidenceCount < 2)
+    .slice(0, 8)
+    .map((c) => c.concept);
+
   const currentBookEntry = profile.booksDiscussed.find((b) => b.bookId === currentBookId);
   const recentBooks = profile.booksDiscussed
-    .filter((b) => b.bookId !== currentBookId)
+    .filter((b) => b.bookId !== currentBookId && b.discussionCount > 0)
     .slice(0, 4)
     .map((b) => ({
       bookTitle: b.bookTitle,
       chapters: b.chaptersDiscussed.slice(0, 3),
     }));
 
+  const effectivePage =
+    typeof opts?.currentPageNumber === "number" && opts.currentPageNumber > 0
+      ? Math.floor(opts.currentPageNumber)
+      : currentBookEntry?.lastPageNumber;
+  const effectiveTotal =
+    typeof opts?.currentTotalPages === "number" && opts.currentTotalPages > 0
+      ? Math.floor(opts.currentTotalPages)
+      : currentBookEntry?.totalPages;
+  const effectiveChapter =
+    sanitizeShortText(opts?.currentChapterTitle, 120) || currentBookEntry?.lastChapterTitle;
+
+  const spoilerLimit =
+    !opts?.allowSpoilers && typeof effectivePage === "number" && effectivePage > 0
+      ? effectivePage
+      : undefined;
+
+  const safePassages = (currentBookEntry?.discussedPassages ?? [])
+    .filter((p) => spoilerLimit === undefined || p.pageNumber <= spoilerLimit)
+    .slice(0, 6)
+    .map((p) => ({
+      label: p.label,
+      ...(p.chapterTitle ? { chapterTitle: p.chapterTitle } : {}),
+      pageNumber: p.pageNumber,
+      excerpt: p.excerpt.slice(0, 180),
+    }));
+
+  const currentBookPosition =
+    effectivePage !== undefined
+      ? {
+          ...(effectiveChapter ? { chapterTitle: effectiveChapter } : {}),
+          pageNumber: effectivePage,
+          ...(effectiveTotal !== undefined ? { totalPages: effectiveTotal } : {}),
+          ...(currentBookEntry?.furthestPageReached !== undefined && spoilerLimit === undefined
+            ? { furthestPageReached: currentBookEntry.furthestPageReached }
+            : {}),
+          ...(effectiveTotal !== undefined && effectiveTotal > 0
+            ? {
+                percent: Math.min(
+                  100,
+                  Math.max(1, Math.round((effectivePage / effectiveTotal) * 100)),
+                ),
+              }
+            : {}),
+        }
+      : undefined;
+
   return {
     preferredLevel: profile.preferredLevel,
     adaptedLevel: profile.adaptedLevel,
     preferredStyle: profile.preferredStyle,
     ...(unresolvedVocab.length > 0 ? { struggledVocabulary: unresolvedVocab } : {}),
+    ...(resolvedVocab.length > 0 ? { resolvedVocabulary: resolvedVocab } : {}),
     ...(understoodConcepts.length > 0 ? { understoodConcepts } : {}),
+    ...(masteredConcepts.length > 0 ? { masteredConcepts } : {}),
     ...(recentBooks.length > 0 ? { recentBooks } : {}),
     ...(currentBookEntry && currentBookEntry.chaptersDiscussed.length > 0
       ? { currentBookChapters: currentBookEntry.chaptersDiscussed.slice(0, 6) }
       : {}),
+    ...(currentBookPosition ? { currentBookPosition } : {}),
+    ...(safePassages.length > 0 ? { discussedPassages: safePassages } : {}),
   };
 }
 

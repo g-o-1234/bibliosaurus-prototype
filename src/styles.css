@@ -156,15 +156,26 @@
   opacity: 0.15;
 }
 
+.reader-light {
+  --reader-bg: oklch(0.985 0.012 88);
+  --reader-fg: oklch(0.25 0.02 80);
+  --reader-muted: oklch(0.47 0.02 80);
+}
 .reader-sepia {
   --reader-bg: oklch(0.94 0.04 80);
-  --reader-fg: oklch(0.3 0.04 60);
-  --reader-muted: oklch(0.5 0.04 60);
+  --reader-fg: oklch(0.28 0.04 60);
+  --reader-muted: oklch(0.45 0.04 60);
 }
 .reader-dark {
   --reader-bg: oklch(0.22 0.02 150);
-  --reader-fg: oklch(0.9 0.02 90);
-  --reader-muted: oklch(0.65 0.02 90);
+  --reader-fg: oklch(0.92 0.02 90);
+  --reader-muted: oklch(0.72 0.02 90);
+}
+.reader-dark :is(button, a, select, input):focus-visible,
+.reader-light :is(button, a, select, input):focus-visible,
+.reader-sepia :is(button, a, select, input):focus-visible {
+  outline: 2px solid var(--reader-fg);
+  outline-offset: 2px;
 }
 .reader-font-opendyslexic {
   font-family: var(--font-dyslexic);
@@ -233,4 +244,99 @@
 }
 @utility animate-pop {
   animation: pop-in 0.35s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+/* Prehistoric map ambient atmosphere (compositor-only, paused under reduced motion) */
+@keyframes pm-drift-slow {
+  0% {
+    transform: translate3d(-6%, 0, 0);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translate3d(6%, 0, 0);
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(-6%, 0, 0);
+    opacity: 0.25;
+  }
+}
+@keyframes pm-rise-fade {
+  0% {
+    transform: translate3d(0, 12px, 0) scale(0.8);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(10px, -90px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+@keyframes pm-float-mote {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.6;
+  }
+  100% {
+    transform: translate3d(38px, 52px, 0) rotate(140deg);
+    opacity: 0;
+  }
+}
+@keyframes pm-shimmer {
+  0%,
+  100% {
+    opacity: 0.16;
+    transform: translate3d(-2%, 0, 0);
+  }
+  50% {
+    opacity: 0.42;
+    transform: translate3d(2%, 0, 0);
+  }
+}
+@keyframes pm-glide {
+  0% {
+    transform: translate3d(-12%, 6px, 0);
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.55;
+  }
+  88% {
+    opacity: 0.55;
+  }
+  100% {
+    transform: translate3d(118%, -10px, 0);
+    opacity: 0;
+  }
+}
+
+/* Reduced motion support: respects both user setting and OS preference */
+html[data-reduced-motion="true"],
+html[data-reduced-motion="true"] * {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

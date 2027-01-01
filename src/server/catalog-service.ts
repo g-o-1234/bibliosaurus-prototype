@@ -132,6 +132,19 @@ const TOPIC_SYNONYMS: Record<string, string[]> = {
   "sea stories": ["sea stories", "sea", "ocean", "sailors", "voyages", "pirates", "whaling"],
   mythology: ["mythology", "myths", "myth", "legends", "folklore"],
   humor: ["humor", "humorous", "comedy", "satire", "wit"],
+  "realistic fiction": [
+    "domestic fiction",
+    "school stories",
+    "girls and women",
+    "family",
+    "orphans",
+    "friendship",
+    "growing up",
+    "country life",
+    "manners and customs",
+    "new england",
+    "psychological fiction",
+  ],
 };
 
 function expandTokenVariants(token: string): string[] {
